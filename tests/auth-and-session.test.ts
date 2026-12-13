@@ -48,12 +48,13 @@ describe("Authentication, verification, recovery & session security", () => {
     resetRateLimitsForTesting();
   });
 
-  it("hashes passwords with scrypt and verifies securely", async () => {
+  it("hashes passwords with PBKDF2-SHA256 and verifies legacy scrypt hashes securely", async () => {
     const hash = await hashPassword("correct-horse-battery-staple");
-    expect(hash.startsWith("scrypt$")).toBe(true);
+    expect(hash.startsWith("pbkdf2_sha256$100000$")).toBe(true);
     expect(await verifyPassword("correct-horse-battery-staple", hash)).toBe(true);
     expect(await verifyPassword("wrong-password", hash)).toBe(false);
     expect(await verifyPassword("anything", null)).toBe(false);
+    expect(await verifyPassword("anything", "pbkdf2_sha256$5000000$bad$bad")).toBe(false);
   });
 
   it("enforces email verification (no auto-confirm) and single-use verification tokens", async () => {

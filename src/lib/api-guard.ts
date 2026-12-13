@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getSession, extractSessionTokenFromRequest } from "@/lib/auth/session";
 import type { DataStore } from "@/lib/db";
 import { verifySameOrigin } from "@/lib/security/csrf";
-import { checkRateLimit, clientIpPrefix } from "@/lib/security/rate-limit";
+import { checkRateLimitAsync, clientIpPrefix } from "@/lib/security/rate-limit";
 import { PRIVATE_NO_STORE_HEADERS } from "@/lib/security/redact";
 import type { PublicUser } from "@/lib/types";
 
@@ -41,7 +41,7 @@ export async function requireApiAuth(
   }
 
   if (options.rateBucket) {
-    const rl = checkRateLimit(
+    const rl = await checkRateLimitAsync(
       `${options.rateBucket}:${user.id}`,
       options.maxRequests ?? 60,
       options.windowMs ?? 60_000
@@ -61,12 +61,12 @@ export async function requireApiAuth(
   return { ok: true, user, sessionId, db };
 }
 
-export function checkPublicRateLimit(request: Request, bucket: string, maxRequests: number, windowMs: number) {
+export async function checkPublicRateLimit(request: Request, bucket: string, maxRequests: number, windowMs: number) {
   const csrf = verifySameOrigin(request);
   if (!csrf.ok) {
     return privateJson({ error: csrf.reason || "Forbidden" }, 403);
   }
-  const rl = checkRateLimit(`${bucket}:${clientIpPrefix(request)}`, maxRequests, windowMs);
+  const rl = await checkRateLimitAsync(`${bucket}:${clientIpPrefix(request)}`, maxRequests, windowMs);
   if (!rl.allowed) {
     return privateJson(
       { error: "Too many requests. Please try again later." },

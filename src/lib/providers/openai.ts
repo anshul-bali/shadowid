@@ -1,4 +1,4 @@
-import OpenAI from "openai";
+import { getEnvVar } from "@/lib/cf-env";
 import {
   assertCircuitClosed,
   recordProviderFailure,
@@ -37,27 +37,44 @@ export async function generateJsonCompat<T>(
   }
   assertCircuitClosed(config.circuitKey);
 
-  const client = new OpenAI({
-    apiKey: config.apiKey,
-    baseURL: config.baseUrl,
-    timeout: 45_000,
-    maxRetries: 0,
-  });
-
+  const endpoint = `${config.baseUrl.replace(/\/$/, "")}/chat/completions`;
   let lastError = "";
+
   for (const model of config.models) {
     try {
-      const completion = await client.chat.completions.create({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        response_format: { type: "json_object" },
-        temperature: config.temperature ?? 0.3,
-        max_tokens: config.maxTokens ?? 3000,
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${config.apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          response_format: { type: "json_object" },
+          temperature: config.temperature ?? 0.3,
+          max_tokens: config.maxTokens ?? 3000,
+        }),
+        signal: AbortSignal.timeout(45_000),
       });
-      const text = completion.choices[0]?.message?.content;
+
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          recordProviderFailure(config.circuitKey, 2, 120_000);
+          throw new OpenAIProviderError(`${config.name} authentication error (HTTP ${response.status})`);
+        }
+        const errText = await response.text().catch(() => "");
+        lastError = `${model}: HTTP ${response.status} ${errText.slice(0, 160)}`;
+        continue;
+      }
+
+      const completion = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string | null } }>;
+      };
+      const text = completion.choices?.[0]?.message?.content;
       if (!text) {
         lastError = `${model}: empty response`;
         continue;
@@ -65,15 +82,12 @@ export async function generateJsonCompat<T>(
       recordProviderSuccess(config.circuitKey);
       return parseJson<T>(text, config.name);
     } catch (err) {
-      const status = (err as { status?: number })?.status;
+      if (err instanceof OpenAIProviderError) throw err;
       lastError = err instanceof Error ? err.message : String(err);
-      if (status === 401 || status === 403) {
-        recordProviderFailure(config.circuitKey, 2, 120_000);
-        throw new OpenAIProviderError(`${config.name} authentication error (HTTP ${status})`);
-      }
       continue;
     }
   }
+
   recordProviderFailure(config.circuitKey);
   throw new OpenAIProviderError(`${config.name} request failed: ${lastError}`.slice(0, 500));
 }
@@ -82,11 +96,11 @@ function getGroqConfig(): CompatConfig {
   return {
     name: "Groq",
     circuitKey: "openai",
-    baseUrl: process.env.OPENAI_BASE_URL || "https://api.openai.com/v1",
-    apiKey: process.env.OPENAI_API_KEY || process.env.GROQ_API_KEY,
+    baseUrl: getEnvVar("OPENAI_BASE_URL") || "https://api.openai.com/v1",
+    apiKey: getEnvVar("OPENAI_API_KEY") || getEnvVar("GROQ_API_KEY"),
     models: [
       ...new Set([
-        process.env.OPENAI_MODEL || "openai/gpt-oss-120b",
+        getEnvVar("OPENAI_MODEL") || "openai/gpt-oss-120b",
         "openai/gpt-oss-120b",
         "qwen/qwen3.8-27b",
         "openai/gpt-oss-20b",

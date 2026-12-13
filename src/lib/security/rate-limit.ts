@@ -1,6 +1,8 @@
+import { getD1Database } from "@/lib/cf-env";
+
 /**
- * Bounded in-memory sliding-window rate limiter.
- * Prevents unbounded memory growth on 1 GB RAM hosts by evicting expired/oldest entries.
+ * Bounded in-memory sliding-window rate limiter (used in tests and single-isolate fallback),
+ * plus D1-backed sliding-window rate limiter shared across Cloudflare Worker isolates.
  */
 interface Bucket {
   timestamps: number[];
@@ -48,6 +50,64 @@ export function checkRateLimit(
     remaining: Math.max(0, maxRequests - bucket.timestamps.length),
     retryAfterSeconds: 0,
   };
+}
+
+export async function checkRateLimitAsync(
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+  now = Date.now()
+): Promise<RateLimitResult> {
+  const db = getD1Database();
+  if (!db) {
+    return checkRateLimit(key, maxRequests, windowMs, now);
+  }
+
+  try {
+    const row = await db
+      .prepare(`SELECT timestamps FROM rate_limits WHERE key = ?`)
+      .bind(key)
+      .first<{ timestamps: string }>();
+
+    const cutoff = now - windowMs;
+    let timestamps: number[] = [];
+    if (row?.timestamps) {
+      try {
+        const parsed = JSON.parse(row.timestamps) as unknown;
+        if (Array.isArray(parsed)) {
+          timestamps = parsed.filter((n): n is number => typeof n === "number" && n > cutoff);
+        }
+      } catch {
+        timestamps = [];
+      }
+    }
+
+    if (timestamps.length >= maxRequests) {
+      const oldest = timestamps[0] ?? now;
+      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      return { allowed: false, remaining: 0, retryAfterSeconds };
+    }
+
+    timestamps.push(now);
+    await db
+      .prepare(
+        `INSERT INTO rate_limits (key, timestamps, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           timestamps = excluded.timestamps,
+           updated_at = excluded.updated_at`
+      )
+      .bind(key, JSON.stringify(timestamps), now)
+      .run();
+
+    return {
+      allowed: true,
+      remaining: Math.max(0, maxRequests - timestamps.length),
+      retryAfterSeconds: 0,
+    };
+  } catch {
+    return checkRateLimit(key, maxRequests, windowMs, now);
+  }
 }
 
 export function resetRateLimitsForTesting() {

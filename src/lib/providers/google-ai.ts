@@ -3,6 +3,7 @@ import {
   recordProviderFailure,
   recordProviderSuccess,
 } from "./circuit-breaker";
+import { getEnvVar } from "@/lib/cf-env";
 import { generateDeepSeekJson } from "./deepseek";
 import { generateJson as generateOpenAI } from "./openai";
 
@@ -19,7 +20,7 @@ interface Part {
 function getModels(): string[] {
   return [
     ...new Set([
-      process.env.GOOGLE_AI_MODEL || "gemini-3.7-flash",
+      getEnvVar("GOOGLE_AI_MODEL") || "gemini-3.7-flash",
       "gemini-3.8-flash",
       "gemini-3.7-flash",
       "gemini-3.6-flash",
@@ -35,7 +36,7 @@ async function generateGeminiRaw(
   image?: { base64: string; mimeType: string },
   jsonMode = true
 ): Promise<string> {
-  const apiKey = process.env.GOOGLE_AI_API_KEY;
+  const apiKey = getEnvVar("GOOGLE_AI_API_KEY");
   if (!apiKey) throw new GoogleAIError("GOOGLE_AI_API_KEY is not configured on the server");
   assertCircuitClosed("google-ai");
 
@@ -115,7 +116,7 @@ export async function generateGeminiOnlyJson<T>(
 export type ProviderId = "google-ai" | "deepseek" | "openai";
 
 function getFallbackOrder(defaultOrder: ProviderId[]): ProviderId[] {
-  const raw = process.env.AI_FALLBACK_ORDER;
+  const raw = getEnvVar("AI_FALLBACK_ORDER");
   if (!raw) return defaultOrder;
   const parsed = raw
     .split(",")

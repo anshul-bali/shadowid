@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { getEnvVar } from "@/lib/cf-env";
 
 export interface OutboxEmail {
   to: string;
@@ -43,8 +44,8 @@ export async function sendAuthEmail(email: {
     return { delivered: true, mode: "test-outbox" };
   }
 
-  const from = process.env.EMAIL_FROM || "ShadowID <no-reply@shadowid.local>";
-  const resendKey = process.env.RESEND_API_KEY;
+  const from = getEnvVar("EMAIL_FROM") || "ShadowID <no-reply@shadowid.local>";
+  const resendKey = getEnvVar("RESEND_API_KEY");
   if (resendKey) {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -66,13 +67,14 @@ export async function sendAuthEmail(email: {
     return { delivered: true, mode: "resend" };
   }
 
-  const webhook = process.env.EMAIL_WEBHOOK_URL;
+  const webhook = getEnvVar("EMAIL_WEBHOOK_URL");
+  const webhookSecret = getEnvVar("EMAIL_WEBHOOK_SECRET");
   if (webhook) {
     const res = await fetch(webhook, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(process.env.EMAIL_WEBHOOK_SECRET ? { "x-webhook-secret": process.env.EMAIL_WEBHOOK_SECRET } : {}),
+        ...(webhookSecret ? { "x-webhook-secret": webhookSecret } : {}),
       },
       body: JSON.stringify({ to: email.to, subject: email.subject, actionUrl: email.actionUrl, purpose: email.purpose }),
       signal: AbortSignal.timeout(10_000),
@@ -83,7 +85,7 @@ export async function sendAuthEmail(email: {
 
   // Staging/local without mail provider configured: never expose tokens in logs.
   // Explicit staging test preview only if ALLOW_DEV_VERIFICATION_PREVIEW=true.
-  if (process.env.ALLOW_DEV_VERIFICATION_PREVIEW === "true" && process.env.NODE_ENV !== "production") {
+  if (getEnvVar("ALLOW_DEV_VERIFICATION_PREVIEW") === "true" && getEnvVar("NODE_ENV") !== "production") {
     testOutbox.push({ ...email, sentAt: new Date().toISOString() });
   }
   return { delivered: false, mode: "unconfigured" };

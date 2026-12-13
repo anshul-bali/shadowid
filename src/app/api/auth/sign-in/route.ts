@@ -10,7 +10,7 @@ const signInSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  const limited = checkPublicRateLimit(request, "auth:signin", 15, 15 * 60_000);
+  const limited = await checkPublicRateLimit(request, "auth:signin", 15, 15 * 60_000);
   if (limited) return limited;
 
   let body: unknown;

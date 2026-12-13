@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getScanQueue } from "@/lib/cf-env";
 import { privateJson, requireApiAuth } from "@/lib/api-guard";
 import { CONSENT_STATEMENT } from "@/lib/consent";
 
@@ -65,6 +66,28 @@ export async function POST(request: Request) {
     authority_basis: input.authority_basis,
     consent_statement: input.consent_statement,
   });
+
+  const queue = getScanQueue();
+  if (queue) {
+    await queue
+      .send({
+        type: "run_stage",
+        scanId: result.scan.id,
+        userId: auth.user.id,
+        jobId: result.job.id,
+        stage: "collecting",
+      })
+      .catch(async (err) => {
+        await auth.db.recordAuditEvent({
+          user_id: auth.user.id,
+          event_type: "scan_queue_dispatch_failed",
+          resource_type: "scan_jobs",
+          resource_id: result.job.id,
+          outcome: "failed",
+          detail: err instanceof Error ? err.message : "Queue send failed",
+        });
+      });
+  }
 
   await auth.db.recordAuditEvent({
     user_id: auth.user.id,

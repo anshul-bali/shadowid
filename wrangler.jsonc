@@ -1,0 +1,53 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "shadowid",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-12-13",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "dist/client",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/*",
+      "!/_next/static/*",
+      "!/*/_next/static/*"
+    ]
+  },
+  "vars": {
+    "NEXT_PUBLIC_APP_URL": "https://shadowid.anshul820319.workers.dev",
+    "SHADOWID_RUNTIME": "cloudflare-free"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "shadowid-db",
+      "database_id": "b22a58cf-1f1c-47c1-9bb4-685729057324",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "SCAN_QUEUE",
+        "queue": "shadowid-scans"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "shadowid-scans",
+        "max_batch_size": 1,
+        "max_retries": 3,
+        "dead_letter_queue": "shadowid-scans-dlq"
+      }
+    ]
+  }
+}

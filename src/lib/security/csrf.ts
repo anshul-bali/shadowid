@@ -1,3 +1,5 @@
+import { getEnvVar } from "@/lib/cf-env";
+
 /**
  * Origin/Referer CSRF defense for cookie-authenticated state-changing endpoints.
  */
@@ -10,7 +12,7 @@ export function verifySameOrigin(request: Request): { ok: boolean; reason?: stri
   const origin = request.headers.get("origin");
   const referer = request.headers.get("referer");
   const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL;
+  const appUrl = getEnvVar("NEXT_PUBLIC_APP_URL");
 
   const allowedOrigins = new Set<string>();
   if (appUrl) {

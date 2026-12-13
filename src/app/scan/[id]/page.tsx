@@ -42,7 +42,6 @@ export default function ScanProgressPage({ params }: { params: Promise<{ id: str
   useEffect(() => {
     let active = true;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
-    let es: EventSource | null = null;
 
     fetch(`/api/scans/${id}`, { cache: "no-store" })
       .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => ({})) }))
@@ -61,32 +60,22 @@ export default function ScanProgressPage({ params }: { params: Promise<{ id: str
         if (initial.status === "completed" || initial.status === "failed" || initial.status === "cancelled") {
           return;
         }
-        if (typeof EventSource !== "undefined") {
-          es = new EventSource(`/api/scans/${id}/stream`);
-          es.onmessage = (ev) => {
-            if (!active) return;
-            try {
-              const payload = JSON.parse(ev.data);
-              if (payload.scan) setScan(payload.scan);
-              if (payload.job) setJob(payload.job);
-              if (payload.report_id) setReportId(payload.report_id);
-              const st = payload.scan?.status;
-              if (st === "completed" || st === "failed" || st === "cancelled") {
-                es?.close();
-              }
-            } catch {
-              // ignore malformed event
-            }
-          };
-          es.onerror = () => {
-            es?.close();
-            if (!pollTimer && active) {
-              pollTimer = setInterval(() => void load(), 3000);
-            }
-          };
-        } else {
-          pollTimer = setInterval(() => void load(), 3000);
-        }
+        // Bounded client polling avoids long-lived SSE sockets on stateless Cloudflare Workers Free.
+        let polls = 0;
+        pollTimer = setInterval(async () => {
+          polls += 1;
+          const updated = await load();
+          if (
+            !updated ||
+            updated.status === "completed" ||
+            updated.status === "failed" ||
+            updated.status === "cancelled" ||
+            polls >= 72
+          ) {
+            if (pollTimer) clearInterval(pollTimer);
+            pollTimer = null;
+          }
+        }, 2500);
       })
       .catch(() => {
         if (active) setLoadError("Unable to reach server. Check your connection and retry.");
@@ -94,7 +83,6 @@ export default function ScanProgressPage({ params }: { params: Promise<{ id: str
 
     return () => {
       active = false;
-      es?.close();
       if (pollTimer) clearInterval(pollTimer);
     };
   }, [id, load]);

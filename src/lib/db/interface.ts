@@ -158,8 +158,8 @@ export interface UserExportBundle {
 }
 
 export interface DataStore {
-  readonly backendName: "oracle" | "memory-test";
-  ping(): Promise<{ ok: boolean; backend: "oracle" | "memory-test"; latencyMs: number; error?: string }>;
+  readonly backendName: "oracle" | "d1" | "memory-test";
+  ping(): Promise<{ ok: boolean; backend: "oracle" | "d1" | "memory-test"; latencyMs: number; error?: string }>;
   close(): Promise<void>;
 
   // Users & Auth

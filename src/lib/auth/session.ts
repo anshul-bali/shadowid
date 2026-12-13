@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
+import { getEnvVar } from "@/lib/cf-env";
 import { getDataStore, type DataStore } from "@/lib/db";
 import { clientIpPrefix } from "@/lib/security/rate-limit";
 import type { AppUserRow, PublicUser } from "@/lib/types";
@@ -21,7 +22,7 @@ export function toPublicUser(u: AppUserRow): PublicUser {
 }
 
 export function sessionCookieOptions(expiresAt: Date) {
-  const isHttps = (process.env.NEXT_PUBLIC_APP_URL || "").startsWith("https://");
+  const isHttps = (getEnvVar("NEXT_PUBLIC_APP_URL") || "").startsWith("https://");
   return {
     httpOnly: true,
     sameSite: "lax" as const,

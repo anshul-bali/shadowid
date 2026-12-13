@@ -9,7 +9,7 @@ const verifySchema = z.object({
 });
 
 export async function POST(request: Request) {
-  const limited = checkPublicRateLimit(request, "auth:verify", 20, 15 * 60_000);
+  const limited = await checkPublicRateLimit(request, "auth:verify", 20, 15 * 60_000);
   if (limited) return limited;
 
   let body: unknown;

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { privateJson, requireApiAuth } from "@/lib/api-guard";
 import { DOCUMENT_CONSENT_STATEMENT } from "@/lib/consent";
-import { getObjectStorage } from "@/lib/storage";
+import { getObjectStorage, PayloadTooLargeForBackendError } from "@/lib/storage";
 import { MAX_USER_STORAGE_BYTES, validateUploadedDocument } from "@/lib/storage/validate";
 
 export async function GET(request: Request) {
@@ -78,9 +78,10 @@ export async function POST(request: Request) {
   try {
     await storage.putObject(storagePath, bytes, file.type);
   } catch (err) {
+    const status = err instanceof PayloadTooLargeForBackendError ? 413 : 500;
     return privateJson(
       { error: `Storage upload failed: ${err instanceof Error ? err.message : "unknown error"}` },
-      500
+      status
     );
   }
 

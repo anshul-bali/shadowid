@@ -1,58 +1,46 @@
-# ShadowID 2.0 — Target Architecture
+# ShadowID 2.0 — Cloudflare Workers Free Architecture
 
 ## 1. System Topology
 
 ```text
 Browser / Client
-   │ HTTPS (TLS 1.3 · Cloudflare Edge · WAF · Rate Limiting)
-   │   ├── Public static/cacheable routes (/, /demo) -> Edge Cache
-   │   └── Private/API routes (/api/*, /dashboard, /scan, /reports, /history,
-   │       /remediation, /documents, /settings) -> Cache-Control: private, no-store
+   │ HTTPS (TLS 1.3 · anshul820319.workers.dev)
+   │   ├── Static assets (_next/static/*) -> Cloudflare Workers Assets CDN
+   │   ├── Public routes (/, /demo, /sign-in, /sign-up) -> SSR via vinext
+   │   └── Private/API routes (/api/*, /dashboard, /scan/*, /reports/*,
+   │       /history, /remediation, /documents, /settings) -> Cache-Control: private, no-store
    ▼
-Cloudflare Zero Trust Tunnel (cloudflared on oracle-vps)
-   │ Encrypted outbound tunnel (NO public app/DB ports open on VPS)
-   ▼
-OCI VPS (129.225.103.133 · Ubuntu 22.04 x86_64 · 2 vCPU · 956 MiB RAM + 2 GiB Swap)
-   ├── Isolated Docker network: net_shadowid (bridge)
-   ├── shadowid-web (127.0.0.1:3100 -> 3000 · UID 10001 · read_only · 192M cap)
-   │     ├── Next.js 16 standalone App Router + API routes
-   │     ├── Auth/Session manager (scrypt + revocable HttpOnly sessions)
-   │     ├── CSRF / Rate-limit / Security headers / SSRF guard
-   │     └── Enqueues jobs & streams bounded persisted scan progress
-   └── shadowid-worker (no inbound port · UID 10001 · read_only · 128M cap)
-         ├── Polls scan_jobs via Oracle FOR UPDATE SKIP LOCKED
-         ├── Lease heartbeat + fencing token enforcement
-         ├── Bounded concurrency OSINT + Tavily + AI fallback chain
-         └── Idempotent stage commits & crash/restart recovery
+Cloudflare Worker ("shadowid" · worker/index.ts · 10ms CPU Free tier)
+   ├── fetch(request, env, ctx) -> AsyncLocalStorage env bridge -> vinext/server/fetch-handler
+   │     ├── Web Crypto PBKDF2-SHA256 auth + revocable D1 auth_sessions
+   │     ├── CSRF Origin/Referer + D1-backed multi-isolate sliding-window rate limits
+   │     ├── Web Crypto AES-256-GCM document encryption (R2 or D1 document_blobs <= 1.25 MB)
+   │     └── Atomically creates scan + consent + scan_job and enqueues stage "collecting"
    │
-   ├──────▶ Oracle Autonomous AI Database (atp1, Always Free 20 GB / 30 sessions)
-   │          mTLS wallet (/opt/oracle/wallet:ro), thin-mode node-oracledb,
-   │          bounded pool (max 2 web + max 2 worker = 4 sessions),
-   │          RM_SHADOWID_OWNER (DDL) vs RM_SHADOWID_APP (least-privilege DML)
+   └── queue(batch, env) -> Cloudflare Queue ("shadowid-scans", max_batch_size: 1)
+         ├── Stage 1: collecting  (OSINT + Tavily + SSRF DNS/IP guard) -> enqueues researching
+         ├── Stage 2: researching (LLM / deterministic extraction)       -> enqueues matching
+         ├── Stage 3: matching    (verbatim quote verification)          -> enqueues reporting
+         └── Stage 4: reporting   (deterministic Shadow Score + summary) -> marks completed
+         └── Dead-letter queue ("shadowid-scans-dlq") on exhausted retries
    │
-   ├──────▶ Private Object Storage (OCI Object Storage via Instance Principal / API key,
-   │          fallback to AES-256-GCM encrypted local volume in isolated staging when
-   │          OCI bucket IAM is not yet enabled)
+   ├──────▶ Cloudflare D1 ("shadowid-db", SQLite, Free WEUR)
+   │          app_users, auth_sessions, auth_tokens, user_preferences, consents,
+   │          scans, scan_jobs, source_evidence, agent_findings, finding_evidence,
+   │          documents, document_blobs, reports, search_log, remediation_tasks,
+   │          audit_events, rate_limits
    │
-   └──────▶ Approved External Providers (Server-side only)
+   └──────▶ External HTTPS APIs (via SSRF-guarded fetch / circuit breakers)
               Tavily · Google AI (Gemini) · DeepSeek · Groq/OpenAI · GitHub/HN/Wiki/OpenAlex
 ```
 
-## 2. Key Architectural Decisions & Tradeoffs
+## 2. Key Architectural Decisions & Free-Plan Guardrails
 
-| Decision | Choice | Rationale & Constraints |
+| Component | Decision | Rationale & Free-Plan Guardrail |
 | :--- | :--- | :--- |
-| App & Worker Hosting | Next.js 16 `output: "standalone"` + separate Node worker on `oracle-vps` | Matches 956 MiB RAM constraint (~192M web + ~128M worker = 320M cap, within 473 MB free RAM + 2 GB swap). Eliminates Vercel timeout limits and browser-loop fragility. |
-| Edge Tier | Cloudflare Tunnel + WAF/Cache rules (no OpenNext worker for DB calls) | `node-oracledb` requires standard Node TCP/TLS/mTLS wallet handling; keeping web+API on `oracle-vps` behind Cloudflare avoids edge driver incompatibility and keeps DB wallets off the edge. |
-| Current Staging Exposure | Loopback `127.0.0.1:3100` (tunnel-ready config supplied) | Verified Cloudflare account has `0` DNS zones (`ZONES: []`) and `0` tunnels. Temporary quick tunnels are excluded for sensitive user data; staging binds strictly to loopback until a Cloudflare hostname is attached. |
-| Database Driver | `node-oracledb` in **pure-JS Thin Mode** | Supports mTLS wallets (`walletLocation`, `configDir`, `walletPassword`) without bundling 100+ MB Oracle Instant Client inside Docker images. |
-| Schema Isolation | `RM_SHADOWID_OWNER` (DDL) + `RM_SHADOWID_APP` (DML only, `0M` quota) | Enforces least privilege alongside application-layer `WHERE user_id = :userId` checks on every query and composite `(id, scan_id, user_id)` foreign keys. |
-| Authentication | Self-contained `scrypt` + Oracle `auth_sessions` + `auth_tokens` | Replaces Supabase Auth with zero external paid IdP cost, revocable sessions, email verification tokens, password recovery, and safe legacy user migration (`requires_password_reset`). |
-| Fonts & Build Determinism | Local CSS / `@fontsource` or system-safe font stack (no build-time `fonts.googleapis.com` fetch) | Ensures reproducible offline, sandbox, and Docker builds without external font-registry failures. |
-| Testing Isolation | Typed `DataStore` & `StorageAdapter` interfaces with strict test-only memory/temp implementations | Enables deterministic CI and two-account security/worker-recovery tests without substituting a non-Oracle database in runtime environments. |
-
-## 3. Data Isolation & Ownership Model
-
-1. **Application Authorization:** Every repository method requires `userId` (except internal auth lookup by email/token hash and worker job execution scoped to the claimed job's `user_id`) and validates ownership before returning or mutating rows.
-2. **Database Integrity:** Composite unique constraints `scan_owner_uk(id, user_id)`, `evidence_scope_uk(id, scan_id, user_id)`, and `finding_scope_uk(id, scan_id, user_id)` enforce same-user, same-scan referential integrity at the database layer.
-3. **Transactions & Fencing:** Consent creation + scan creation + job enqueue execute atomically in one transaction. Worker stage updates require `WHERE id = :jobId AND status = 'running' AND lease_token = :leaseToken` and re-check active consent and non-deleted user state before committing.
+| Framework Adapter | `vinext` (`@cloudflare/vite-plugin`) | Native Web Fetch Worker output (1.6 MiB upload / 459 KiB gzip), zero Oracle driver leak, instant Wrangler deploy. |
+| Password KDF | Web Crypto `PBKDF2-SHA256` (`100,000` iterations) | Offloaded to native BoringSSL in `workerd`; avoids Error 1102 triggered by `scrypt` (`82 ms`) against 10 ms Free CPU limit. Legacy `scrypt$` hashes remain verifiable in Node. |
+| Database | Cloudflare D1 (`D1DataStore`) | Eliminates mTLS filesystem wallets & stateful TCP pools; uses parameterized bindings, D1 batch transactions, and composite `user_id` ownership constraints. |
+| Async Jobs | Stage-chunked Cloudflare Queue (`SCAN_QUEUE`) | Splits 4 pipeline stages across 4 separate Queue deliveries so each invocation stays well below 10 ms CPU and 50 subrequests. |
+| Live Progress UI | Bounded client polling (`/api/scans/[id]`) + 1-shot SSE snapshot | Avoids 90s SSE polling loops that would breach D1's 50-queries/invocation limit. |
+| Document Storage | R2 when bound, otherwise D1 `document_blobs` (AES-256-GCM) | Delivers encrypted storage & cascade account deletion at $0 without forcing R2 billing onboarding (`MAX_D1_BLOB_BYTES = 1.25 MB`). |

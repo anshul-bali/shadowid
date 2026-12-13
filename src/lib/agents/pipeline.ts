@@ -1,3 +1,5 @@
+import type { ScanStageMessage } from "@/lib/cf-env";
+import type { D1DataStore } from "@/lib/db/d1";
 import type { DataStore, NewEvidenceInput, NewSearchLogInput } from "@/lib/db/interface";
 import { collectAuxOsint, fetchProfileHit, runWithConcurrency } from "@/lib/providers/osint";
 import { tavilySearch } from "@/lib/providers/tavily";
@@ -308,6 +310,32 @@ async function stageReport(db: DataStore, scan: ScanRow, job: ScanJobRow, leaseT
   if (!done) throw new FencedAbortError();
 }
 
+const STAGE_ORDER: ScanStageMessage["stage"][] = [
+  "collecting",
+  "researching",
+  "matching",
+  "reporting",
+];
+
+async function runPipelineStage(
+  db: DataStore,
+  scan: ScanRow,
+  job: ScanJobRow,
+  leaseToken: string,
+  stage: ScanStageMessage["stage"]
+): Promise<void> {
+  if (stage === "collecting") await stageCollect(db, scan, job, leaseToken);
+  else if (stage === "researching") await stageResearch(db, scan, job, leaseToken);
+  else if (stage === "matching") await stageMatch(db, scan, job, leaseToken);
+  else if (stage === "reporting") await stageReport(db, scan, job, leaseToken);
+}
+
+function getNextQueueStage(stage: ScanStageMessage["stage"]): ScanStageMessage["stage"] | null {
+  const idx = STAGE_ORDER.indexOf(stage);
+  if (idx < 0 || idx + 1 >= STAGE_ORDER.length) return null;
+  return STAGE_ORDER[idx + 1] ?? null;
+}
+
 export async function runJobPipeline(
   db: DataStore,
   job: ScanJobRow,
@@ -332,16 +360,13 @@ export async function runJobPipeline(
     if (scan.status === "completed") return { outcome: "completed" };
 
     const resumeFrom = scan.stage === "queued" ? "collecting" : scan.stage;
-    const stages: ScanStage[] = ["collecting", "researching", "matching", "reporting"];
-    const startIdx = Math.max(0, stages.indexOf(resumeFrom));
+    const startIdx = Math.max(0, STAGE_ORDER.indexOf(resumeFrom as ScanStageMessage["stage"]));
 
-    for (let i = startIdx; i < stages.length; i++) {
+    for (let i = startIdx; i < STAGE_ORDER.length; i++) {
       if (fencedByHeartbeat) throw new FencedAbortError();
-      currentStage = stages[i];
-      if (currentStage === "collecting") await stageCollect(db, scan, job, leaseToken);
-      else if (currentStage === "researching") await stageResearch(db, scan, job, leaseToken);
-      else if (currentStage === "matching") await stageMatch(db, scan, job, leaseToken);
-      else if (currentStage === "reporting") await stageReport(db, scan, job, leaseToken);
+      const stage = STAGE_ORDER[i];
+      currentStage = stage;
+      await runPipelineStage(db, scan, job, leaseToken, stage);
     }
 
     await db.recordAuditEvent({
@@ -363,5 +388,89 @@ export async function runJobPipeline(
     return { outcome: job.attempt_count < job.max_attempts && backoff > 0 ? "requeued" : "failed" };
   } finally {
     clearInterval(timer);
+  }
+}
+
+export async function runSingleQueueStage(
+  db: DataStore,
+  message: ScanStageMessage,
+  queue: Queue<ScanStageMessage> | undefined,
+  workerId: string,
+  leaseSeconds = 90
+): Promise<{ outcome: "completed" | "enqueued_next" | "requeued" | "failed" | "fenced"; delaySeconds?: number }> {
+  let job: ScanJobRow | null = null;
+  let scan: ScanRow | null = null;
+
+  if ("acquireQueueStageLease" in db && typeof (db as D1DataStore).acquireQueueStageLease === "function") {
+    const leased = await (db as D1DataStore).acquireQueueStageLease(
+      message.jobId,
+      message.scanId,
+      message.userId,
+      workerId,
+      leaseSeconds
+    );
+    job = leased?.job ?? null;
+    scan = leased?.scan ?? null;
+  } else {
+    const existing = await db.getScan(message.userId, message.scanId);
+    if (existing?.job && existing.job.id === message.jobId) {
+      if (existing.job.status === "queued") {
+        const claimed = await db.claimNextJob(workerId, leaseSeconds);
+        if (claimed && claimed.id === message.jobId) {
+          job = claimed;
+          scan = claimed.lease_token
+            ? await db.getScanForWorker(message.scanId, message.userId, claimed.id, claimed.lease_token)
+            : null;
+        }
+      } else if (existing.job.status === "running" && existing.job.lease_token) {
+        job = existing.job;
+        scan = await db.getScanForWorker(message.scanId, message.userId, existing.job.id, existing.job.lease_token);
+      }
+    }
+  }
+
+  if (!job || !scan || !job.lease_token) {
+    return { outcome: "fenced" };
+  }
+
+  const leaseToken = job.lease_token;
+  try {
+    await runPipelineStage(db, scan, job, leaseToken, message.stage);
+
+    const nextStage = getNextQueueStage(message.stage);
+    if (nextStage) {
+      if (queue) {
+        await queue.send({
+          type: "run_stage",
+          scanId: scan.id,
+          userId: scan.user_id,
+          jobId: job.id,
+          stage: nextStage,
+        });
+        return { outcome: "enqueued_next" };
+      }
+    } else {
+      await db.recordAuditEvent({
+        user_id: scan.user_id,
+        event_type: "scan_completed",
+        resource_type: "scans",
+        resource_id: scan.id,
+        outcome: "ok",
+      });
+    }
+
+    return { outcome: "completed" };
+  } catch (err) {
+    if (err instanceof FencedAbortError) {
+      return { outcome: "fenced" };
+    }
+    const msg = sanitizeErrorMessage(err, 500);
+    const isPermanent = /401|403|not configured|CONSENT_WITHDRAWN/i.test(msg);
+    const backoff = isPermanent ? 0 : computeBackoffSeconds(job.attempt_count);
+    await db.failOrRequeueJobFenced(job.id, scan.id, scan.user_id, leaseToken, message.stage, msg, backoff);
+    if (job.attempt_count < job.max_attempts && backoff > 0) {
+      return { outcome: "requeued", delaySeconds: Math.min(60, backoff) };
+    }
+    return { outcome: "failed" };
   }
 }

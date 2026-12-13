@@ -1,55 +1,54 @@
-# ShadowID 2.0
+# ShadowID 2.0 (Cloudflare Workers Free Edition)
 
 Consent-gated, evidence-first personal privacy and identity-exposure review platform. ShadowID searches **public** web sources for an identity you own (or are authorized to represent), links every finding to saved evidence, tracks exposure changes across scans, and keeps uncertain matches flagged for human review.
 
-**Legacy Production (fallback until cutover):** https://shadowid-xi.vercel.app  
-**Modernization Branch:** `modernize/oracle-cloudflare`
-
-> **Cloudflare rollout status:** The modernized app is running as private staging on the Oracle VPS. Public Cloudflare ingress is prepared in the optional `cloudflare` Compose profile, but is not live yet: an active Cloudflare DNS zone, a remotely-managed Tunnel token, and successful Oracle + storage readiness (`GET /api/ready` → `200`) are required. Do not treat the legacy Vercel URL as the ShadowID 2.0 deployment.
+- **Cloudflare Workers Free Live URL:** https://shadowid.anshul820319.workers.dev
+- **Cloudflare Workers Free Branch:** `modernize/cloudflare-free-workers`
+- **Oracle/VPS Modernization Branch (untouched):** `modernize/oracle-cloudflare`
+- **Legacy Vercel URL (untouched):** https://shadowid-xi.vercel.app
 
 ---
 
 ## Key Capabilities
 
 1. **Verified Consent & Authority:** Email verification is required before live scans or document uploads. Every scan records explicit authority basis and persisted consent atomically with the queued job.
-2. **Persistent Background Worker:** Scans run in a dedicated Oracle-backed worker (`src/worker/index.ts`) with atomic `FOR UPDATE SKIP LOCKED` claims, lease heartbeats, fencing tokens, cancellation, and checkpointed retries.
+2. **Stage-Chunked Cloudflare Queues Pipeline:** Background scans (`collecting` -> `researching` -> `matching` -> `reporting`) run stage-by-stage on Cloudflare Queues (`shadowid-scans` + `shadowid-scans-dlq`) within Cloudflare Free 10 ms CPU / 50-subrequest Worker budgets, with D1 lease tokens, consent fencing, cancellation, and retries.
 3. **Three Focused Agents + Deterministic Score:** Research, Match, and Report agents treat retrieved web pages as untrusted data (`<untrusted_evidence_json>`), verify verbatim matching quotes before confirming pages, and feed a deterministic server-side **Experimental Shadow Score** (`src/lib/score.ts`).
-4. **Exposure History & Remediation Center:** Compare completed scans over time (`/history`) and track hardening tasks with editable manual removal templates (`/remediation`).
-5. **Local-First Document Privacy Checker:** Inspect images and PDFs locally in-browser for EXIF markers and PII patterns before optional private encrypted storage and AI analysis (`/documents`).
-6. **Full Privacy Lifecycle:** Revocable sessions, consent withdrawal (which cancels/fences active jobs), minimized or full JSON/printable report exports, and permanent account deletion (`/settings`).
+4. **Cloudflare-Native Data & Encrypted Storage:** Cloudflare D1 (`shadowid-db`) stores all application tables, shared multi-isolate sliding-window rate limits (`rate_limits`), and Web Crypto AES-GCM encrypted document blobs (`document_blobs`, up to 1.25 MB/file on Free without R2; seamlessly upgrades to R2 if `DOCUMENTS_BUCKET` is bound).
+5. **Web Crypto PBKDF2 Auth & Privacy Lifecycle:** `PBKDF2-SHA256` (`100,000` iterations via native BoringSSL in `workerd`), revocable sessions, consent withdrawal (cancelling/fencing active jobs), JSON/printable report exports, and cascade account deletion.
 
 ---
 
-## Stack
+## Stack (100% Cloudflare Free)
 
-- **Web/API:** Next.js 16 (App Router, `output: "standalone"`), TypeScript, Tailwind CSS v4, local `geist` fonts
-- **Worker:** Standalone Node.js worker (`dist-worker/worker/index.js`)
-- **Database:** Oracle Autonomous AI Transaction Processing (`node-oracledb` thin mode + mTLS wallet, least-privilege `RM_SHADOWID_APP`)
-- **Storage:** Private OCI Object Storage (or AES-256-GCM encrypted local volume fallback)
-- **AI / Search:** Google AI (Gemini), DeepSeek, Groq/OpenAI-compatible fallback chain with circuit breakers, Tavily + SSRF-guarded OSINT (GitHub, Wikipedia, HN, OpenAlex)
-- **Edge & Hosting:** Cloudflare Tunnel + WAF/Cache rules in front of isolated Docker containers on Oracle Cloud VPS (`127.0.0.1:3100`)
+- **Web/API & Worker Entrypoint:** Next.js App Router built with `vinext` (`@cloudflare/vite-plugin`), unified `worker/index.ts` (`fetch` + `queue` handlers), Tailwind CSS v4, local `geist` fonts
+- **Database:** Cloudflare D1 (`shadowid-db`, SQLite, versioned `migrations/0001_initial.sql` & `0002_auth_jobs_remediation.sql`) via `D1DataStore` (`src/lib/db/d1.ts`)
+- **Queue:** Cloudflare Queues (`shadowid-scans` + `shadowid-scans-dlq`) executing single-stage messages (`runSingleQueueStage`)
+- **Encrypted Uploads:** Web Crypto AES-256-GCM to D1 `document_blobs` (max 1.25 MB plaintext without R2; R2-ready adapter included)
+- **AI / Search:** Lightweight `fetch()` clients for Google AI (Gemini), DeepSeek, Groq/OpenAI-compatible fallback chain, Tavily, and SSRF-guarded OSINT (GitHub, Wikipedia, HN, OpenAlex)
 
 ---
 
-## Local Development & Testing
+## Local Development, Testing & Deployment
 
 ```bash
 npm ci
-cp .env.example .env.local   # fill in Oracle & provider credentials
-npm test                     # Vitest unit, security, isolation & worker recovery tests
-npm run lint
-npx next typegen
 npx tsc --noEmit
-npm run build
-npm run build:worker
+npm test                              # 17 Vitest tests (including SQLite/D1 & Queue stage tests)
+npm run lint
+npx wrangler d1 migrations apply shadowid-db --local
+npm run build:vinext                  # Builds dist/client and dist/server Worker bundle
+npm run start:vinext                  # Runs local workerd Worker via Wrangler
 ```
 
-Validate Oracle migrations (`--dry-run` default):
+Deploy to Cloudflare Workers Free:
 ```bash
-node scripts/migrate-oracle.mjs --dry-run
+npx wrangler d1 migrations apply shadowid-db --remote
+npx wrangler secret put DOCUMENT_ENCRYPTION_KEY --config dist/server/wrangler.json
+npx wrangler deploy --config dist/server/wrangler.json
 ```
 
-See [DEPLOYMENT.md](DEPLOYMENT.md), [ROLLBACK.md](ROLLBACK.md), [SECURITY.md](SECURITY.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [TASKS.md](TASKS.md) for operations, security gates, and current status.
+See [DEPLOYMENT.md](DEPLOYMENT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), [CLOUDFLARE_FREE_AUDIT.md](CLOUDFLARE_FREE_AUDIT.md), and [TASKS.md](TASKS.md).
 
 ---
 

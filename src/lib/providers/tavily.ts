@@ -1,3 +1,4 @@
+import { getEnvVar } from "@/lib/cf-env";
 import {
   assertCircuitClosed,
   recordProviderFailure,
@@ -17,7 +18,7 @@ export async function tavilySearch(
   query: string,
   maxResults = MAX_RESULTS
 ): Promise<TavilyResult[]> {
-  const apiKey = process.env.TAVILY_API_KEY;
+  const apiKey = getEnvVar("TAVILY_API_KEY");
   if (!apiKey) throw new Error("TAVILY_API_KEY is not configured on the server");
 
   assertCircuitClosed("tavily");

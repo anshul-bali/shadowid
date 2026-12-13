@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getScanQueue } from "@/lib/cf-env";
 import { privateJson, requireApiAuth } from "@/lib/api-guard";
 
 const actionSchema = z.object({
@@ -80,6 +81,18 @@ export async function POST(
   try {
     const res = await auth.db.retryScan(auth.user.id, id);
     if (!res) return privateJson({ error: "Scan not found" }, 404);
+    const queue = getScanQueue();
+    if (queue) {
+      await queue
+        .send({
+          type: "run_stage",
+          scanId: res.scan.id,
+          userId: auth.user.id,
+          jobId: res.job.id,
+          stage: "collecting",
+        })
+        .catch(() => undefined);
+    }
     await auth.db.recordAuditEvent({
       user_id: auth.user.id,
       event_type: "scan_retried",

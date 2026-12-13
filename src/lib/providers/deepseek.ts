@@ -1,12 +1,13 @@
+import { getEnvVar } from "@/lib/cf-env";
 import { generateJsonCompat, type CompatConfig } from "./openai";
 
 function getDeepSeekConfig(): CompatConfig {
   return {
     name: "DeepSeek",
     circuitKey: "deepseek",
-    baseUrl: process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1",
-    apiKey: process.env.DEEPSEEK_API_KEY,
-    models: [...new Set([process.env.DEEPSEEK_MODEL || "deepseek-chat", "deepseek-chat"])],
+    baseUrl: getEnvVar("DEEPSEEK_BASE_URL") || "https://api.deepseek.com/v1",
+    apiKey: getEnvVar("DEEPSEEK_API_KEY"),
+    models: [...new Set([getEnvVar("DEEPSEEK_MODEL") || "deepseek-chat", "deepseek-chat"])],
   };
 }
 

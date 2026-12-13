@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.0.0-cf-free] — 2026-12-13 (`modernize/cloudflare-free-workers`)
+
+### Added & Adapted for Cloudflare Workers Free (`https://shadowid.anshul820319.workers.dev`)
+- **Cloudflare Workers + `vinext` Runtime (`vite.config.ts`, `wrangler.jsonc`, `worker/index.ts`, `src/lib/cf-env.ts`):**
+  - Migrated Next.js 16 runtime build to `vinext` (`@cloudflare/vite-plugin`), producing a 1.6 MiB Worker bundle (`458.57 KiB` gzip) with zero `oracledb` or `openai` runtime dependencies.
+  - Added unified `worker/index.ts` entrypoint routing `fetch()` to `vinext/server/fetch-handler` and `queue()` to stage-chunked scan execution inside `AsyncLocalStorage` env context.
+- **Cloudflare D1 Database & Migrations (`migrations/0001_initial.sql`, `migrations/0002_auth_jobs_remediation.sql`, `src/lib/db/d1.ts`):**
+  - Implemented `D1DataStore` covering every `DataStore` contract with strict `user_id` ownership scoping, consent withdrawal job fencing, audit logging, export, and cascade account deletion.
+  - Added `rate_limits` table and `checkRateLimitAsync()` for distributed rate limiting across Worker isolates.
+- **Stage-Chunked Cloudflare Queues Pipeline (`src/lib/agents/pipeline.ts`):**
+  - Implemented `runSingleQueueStage()` so `collecting`, `researching`, `matching`, and `reporting` each execute in an isolated Queue message within Cloudflare Free 10 ms CPU / 50 subrequest limits.
+  - Switched `/scan/[id]` UI progress tracking to bounded polling (`GET /api/scans/[id]`) and simplified `/api/scans/[id]/stream` to a single-snapshot SSE response within D1 query limits.
+- **Web Crypto Auth & Encrypted Storage (`src/lib/auth/password.ts`, `src/lib/storage/index.ts`):**
+  - Switched default password KDF to Web Crypto `PBKDF2-SHA256` (`100,000` iterations in native BoringSSL) with legacy `scrypt$` verification fallback.
+  - Added Web Crypto AES-256-GCM storage supporting private R2 buckets or private D1 `document_blobs` (up to `1.25 MB` per file at $0 without R2 billing onboarding).
+- **Lightweight `fetch()` Providers (`src/lib/providers/`):**
+  - Replaced `openai` npm SDK with direct `fetch()` calls to `/chat/completions` and unified Cloudflare secret lookup via `getEnvVar()`.
+- **Testing & CI (`tests/cloudflare-free.test.ts`, `.github/workflows/ci.yml`):**
+  - Added SQLite (`node:sqlite`) backed tests for `D1DataStore`, encrypted D1 blob lifecycle + 1.25 MB cap, D1 rate limits, and 4-stage Queue pipeline execution (`17/17` Vitest tests pass).
+
 ## [2.0.0-rc.1] — Unreleased (`modernize/oracle-cloudflare`)
 
 ### Added

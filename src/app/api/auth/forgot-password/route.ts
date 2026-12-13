@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { z } from "zod";
+import { getEnvVar } from "@/lib/cf-env";
 import { generateOpaqueToken, hashToken, sendAuthEmail } from "@/lib/auth/tokens";
 import { checkPublicRateLimit, privateJson } from "@/lib/api-guard";
 import { getDataStore } from "@/lib/db";
@@ -7,7 +8,7 @@ import { getDataStore } from "@/lib/db";
 const schema = z.object({ email: z.string().trim().email().max(320) });
 
 export async function POST(request: Request) {
-  const limited = checkPublicRateLimit(request, "auth:forgot", 5, 15 * 60_000);
+  const limited = await checkPublicRateLimit(request, "auth:forgot", 5, 15 * 60_000);
   if (limited) return limited;
 
   let body: unknown;
@@ -30,7 +31,7 @@ export async function POST(request: Request) {
       token_hash: hashToken(rawToken),
       expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
     });
-    const baseUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+    const baseUrl = getEnvVar("NEXT_PUBLIC_APP_URL") || "http://localhost:3000";
     await sendAuthEmail({
       to: user.email,
       subject: "Reset your ShadowID password",
