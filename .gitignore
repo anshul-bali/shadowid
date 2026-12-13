@@ -56,3 +56,7 @@ server.log
 wallet/
 wallets/
 Wallet_*.zip
+
+dist-worker/
+.shadowid-private-storage/
+.shadowid-migration-journal.json

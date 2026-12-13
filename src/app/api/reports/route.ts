@@ -1,15 +1,10 @@
-import { NextResponse } from "next/server";
-import { getSession } from "@/lib/auth";
+import { privateJson, requireApiAuth } from "@/lib/api-guard";
 
-export async function GET() {
-  const { supabase, user } = await getSession();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+export async function GET(request: Request) {
+  const auth = await requireApiAuth(request);
+  if (!auth.ok) return auth.response;
 
-  const { data, error } = await supabase
-    .from("reports")
-    .select("id, scan_id, shadow_score, summary, created_at, scans(subject_name)")
-    .order("created_at", { ascending: false })
-    .limit(50);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ reports: data });
+  const scanFilter = new URL(request.url).searchParams.get("scan");
+  const reports = await auth.db.listReports(auth.user.id, scanFilter);
+  return privateJson({ reports });
 }

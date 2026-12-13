@@ -12,3 +12,8 @@ wallets
 coverage
 *.log
 .vercel
+
+dist-worker
+.shadowid-private-storage
+.shadowid-migration-journal.json
+tests

@@ -1,27 +1,58 @@
-import { NextResponse } from "next/server";
-import { getSession } from "@/lib/auth";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { privateJson, requireApiAuth } from "@/lib/api-guard";
+import { PRIVATE_NO_STORE_HEADERS } from "@/lib/security/redact";
+import { getObjectStorage } from "@/lib/storage";
 
-export async function DELETE(
-  _request: Request,
+export async function GET(
+  request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const { supabase, user } = await getSession();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiAuth(request);
+  if (!auth.ok) return auth.response;
 
-  const { data: doc } = await supabase
-    .from("documents")
-    .select("id, storage_path")
-    .eq("id", id)
-    .maybeSingle();
-  if (!doc) return NextResponse.json({ error: "Document not found" }, { status: 404 });
+  const doc = await auth.db.getDocument(auth.user.id, id);
+  if (!doc) return privateJson({ error: "Document not found" }, 404);
 
-  const { error } = await supabase.from("documents").delete().eq("id", id);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  try {
+    const bytes = await getObjectStorage().getObject(doc.storage_path);
+    const safeFilename = doc.original_filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: {
+        "Content-Type": doc.mime_type,
+        "Content-Length": String(bytes.byteLength),
+        "Content-Disposition": `attachment; filename="${safeFilename}"`,
+        "X-Content-Type-Options": "nosniff",
+        ...PRIVATE_NO_STORE_HEADERS,
+      },
+    });
+  } catch {
+    return privateJson({ error: "Document object unavailable" }, 404);
+  }
+}
 
-  const admin = createAdminClient();
-  await admin.storage.from("documents").remove([doc.storage_path as string]);
+export async function DELETE(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const auth = await requireApiAuth(request);
+  if (!auth.ok) return auth.response;
 
-  return NextResponse.json({ ok: true });
+  const res = await auth.db.deleteDocument(auth.user.id, id);
+  if (!res.deleted) return privateJson({ error: "Document not found" }, 404);
+
+  if (res.storage_path) {
+    await getObjectStorage().deleteObject(res.storage_path).catch(() => undefined);
+  }
+
+  await auth.db.recordAuditEvent({
+    user_id: auth.user.id,
+    event_type: "document_deleted",
+    resource_type: "documents",
+    resource_id: id,
+    outcome: "ok",
+  });
+
+  return privateJson({ ok: true });
 }
