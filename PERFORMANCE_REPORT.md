@@ -1,15 +1,14 @@
-# ShadowID — Performance & Resource Baseline Report
+# ShadowID — Performance & Resource Baseline vs. Staging Report
 
 ## 1. Environment & Methodology
 
-- **Baseline Date:** 2026-12-13
-- **Legacy Production Target:** `https://shadowid-xi.vercel.app` (Vercel + Supabase, tested from Windows client over HTTPS, `n = 5` requests per route).
-- **Local Build Baseline:** `D:\shadow\shadowid` on Windows 11, Node `v24.19.0`, npm `12.2.0`.
-- **Target Staging Host (`oracle-vps`):** `129.225.103.133`, OCI `VM.Standard.E2.1.Micro`, Ubuntu 22.04 `x86_64`, 2 vCPU, **956 MiB RAM + 2.0 GiB Swap**, 44.96 GB disk.
+- **Baseline Target:** Legacy production `https://shadowid-xi.vercel.app` (Vercel + Supabase, measured over HTTPS from Windows client, `n = 5` requests per route).
+- **Modernized Staging Target:** `http://127.0.0.1:3100` (`shadowid-web` + `shadowid-worker` Docker containers on `oracle-vps`, `129.225.103.133`, OCI `VM.Standard.E2.1.Micro`, 2 vCPU, 956 MiB RAM + 2.0 GiB Swap, measured over loopback on the VPS, `n = 10` requests per route).
+- **Important Caveat:** Legacy measurements include public WAN/TLS roundtrip latency (`~350ms` baseline network/SSR), whereas staging measurements were taken over VPS loopback (`127.0.0.1:3100`) because no Cloudflare DNS zone is attached yet. Both sets are reported honestly with their exact test conditions.
 
 ---
 
-## 2. Baseline Measurements (Before Modernization)
+## 2. Baseline Measurements (Phase A — Before Modernization)
 
 ### 2.1 Legacy Public Route Latency (`https://shadowid-xi.vercel.app`, `n = 5`)
 
@@ -20,34 +19,38 @@
 | `/sign-in` | 200 | 11,759 | 388.9 | 1,217.7 | `private, no-cache, no-store, max-age=0, must-revalidate` | `MISS` |
 | `/api/health` | 404 | 11,008 | 370.9 | 386.1 | `private, no-cache, no-store, max-age=0, must-revalidate` | `MISS` |
 
-**Key Observation:** Because `src/app/layout.tsx` calls `getSession()` (which accesses request cookies) on every page, even public pages `/` and `/demo` bypass edge/CDN caching (`x-vercel-cache: MISS`), resulting in ~400ms p50 and up to 1.65s p95 TTFB.
+---
 
-### 2.2 Local Build & Static Validation (`modernize/oracle-cloudflare` @ `777c98f`)
+## 3. Modernized Staging Measurements (Phase H — After Modernization)
 
-| Check | Outcome | Duration | Notes |
-| :--- | :---: | :---: | :--- |
-| `npm run lint` | PASS | ~3s | 0 errors |
-| `npx next typegen` | PASS | ~2s | Types generated |
-| `npx tsc --noEmit` | PASS | ~3s | 0 errors |
-| `npm run build` (online) | PASS | 11s | Turbopack compile 3.8s, TS 2.9s, 14 pages |
-| `npm run build` (offline/sandbox) | FAIL | — | Blocked fetching `Geist` / `Geist Mono` from `fonts.googleapis.com` |
-| Automated unit/integration tests | NOT MEASURED | — | No test suite existed at baseline |
+### 3.1 Staging Loopback Latency (`http://127.0.0.1:3100` on `oracle-vps`, `n = 10`)
 
-### 2.3 Target VPS Resource Baseline (`oracle-vps`)
+| Route | HTTP Status | Payload (bytes) | p50 (ms) | p95 (ms) | Cache / Prerender Status |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `/` | 200 | 18,474 | 17.5 | 64.9 | `x-nextjs-cache: HIT`, `x-nextjs-prerender: 1`, `s-maxage=31536000` |
+| `/demo` | 200 | 38,461 | 4.0 | 64.6 | `○ (Static)` prerendered |
+| `/sign-in` | 200 | 10,703 | 6.1 | 69.0 | `○ (Static)` prerendered |
+| `/api/health` | 200 | 15 | 4.6 | 62.3 | `Cache-Control: no-store` |
+| `/api/scans` (unauth) | 401 | 29 | 4.0 | 58.8 | `Cache-Control: private, no-store, max-age=0, must-revalidate` |
 
-| Metric | Baseline Value | Threshold Policy |
-| :--- | :--- | :--- |
-| Host Total / Available RAM | 956 MiB / ~473 MiB | `<70%` OK / `>=85%` HIGH / `>=95%` BLOCK |
-| Host Swap | 2.0 GiB total / 1.7 GiB free | Emergency cushion only |
-| Root Disk (`/`) | 44.96 GB total / 21.00 GB free (53.3% used) | `<70%` OK |
-| Existing Containers | 1 (`rm-preview-api` on `127.0.0.1:18080`) | Do not disturb |
-| `atp1` Quota / Pool Slots | `500 / 20,480 MB` (`2.4%`) · `4 / 30` sessions | Target <= 24/30 sessions, >= 25% storage headroom |
+**Key Structural Improvement:** Removing `getSession()` from `RootLayout` converted `/`, `/demo`, `/sign-in`, `/sign-up`, `/scan/new`, `/verify-email`, `/forgot-password`, and `/reset-password` into statically prerendered routes (`x-nextjs-prerender: 1`), eliminating per-request DB session lookups on public pages and enabling Cloudflare CDN edge caching when a domain is attached.
 
-### 2.4 Unavailable Baselines (Honest Disclosure)
-- **Authenticated API/DB Latency, Scan Stage Duration, & Provider Failure Rates on Legacy Vercel/Supabase:** Not measured because legacy production Supabase credentials/test accounts were not exercised against live user data or billable AI quotas during Phase A.
-- **LCP (Lighthouse/Browser):** Not measured at baseline; will be measured against local/staging ShadowID 2.0 build in Phase H where headless browser or timing probes are available.
+### 3.2 Client Bundle & Build Metrics (`next build`, Turbopack)
+- **Static client assets (`.next/static`):** 29 files, **876.5 KB total** (largest chunk: `223.8 KB`).
+- **Build reliability:** Offline/sandbox `next build` now succeeds (`0` external Google Fonts network calls; uses bundled `geist` font package).
+
+### 3.3 VPS Container Footprint (`oracle-vps`, `docker stats --no-stream`)
+
+| Container | Status | Memory Used / Limit | % of Limit | CPU % |
+| :--- | :--- | :--- | :---: | :---: |
+| `shadowid-web` | Up (healthy) | **60.01 MiB** / 192 MiB | 31.26% | 0.00% |
+| `shadowid-worker` | Up | **91.55 MiB** / 128 MiB | 71.52% | 0.00% |
+| `rm-preview-api` (unrelated) | Up 4 days | 3.07 MiB / 956.4 MiB | 0.32% | 0.01% |
+
+- **Host Available RAM:** 387 MB available out of 956 MiB (+ 1,743 MB free swap) with both ShadowID containers running.
 
 ---
 
-## 3. Target Staging Measurements (After Modernization)
-*(To be populated in Phase H after staging deployment and verification.)*
+## 4. Unmeasured Items (Honest Disclosure)
+- **Live Oracle ATP Query Latency, End-to-End Live Scan Stage Duration, & External AI/Tavily Provider Latency in Staging:** Not measured against `atp1` because `RM_SHADOWID_OWNER` / `RM_SHADOWID_APP` provisioning requires the `ADMIN` password (or OCI IAM policy), and live billable provider keys were not placed on staging.
+- **Authenticated TTFB / LCP over Cloudflare Edge:** Not measured over public HTTPS because `ZONES: []` (no Cloudflare DNS zone is registered on the account yet).
