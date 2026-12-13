@@ -9,7 +9,10 @@ import { Button, Card, Spinner } from "@/components/ui";
 function SignInForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const next = searchParams.get("next") || "/dashboard";
+  const requestedNext = searchParams.get("next") || "/dashboard";
+  const next = /^\/(dashboard|scan|reports)(?:\/|\?|$)/.test(requestedNext)
+    && !/[\\\u0000-\u001f]/.test(requestedNext)
+    ? requestedNext : "/dashboard";
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
