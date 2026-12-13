@@ -12,6 +12,12 @@ if ! grep -Eq '^CLOUDFLARE_TUNNEL_TOKEN=[^[:space:]]{20,}$' "$ENV_FILE"; then
 fi
 command -v docker >/dev/null || { echo "Docker is required." >&2; exit 1; }
 command -v curl >/dev/null || { echo "curl is required." >&2; exit 1; }
+PORT="$(sed -n 's/^SHADOWID_PORT=//p' "$ENV_FILE" | tail -n 1)"
+PORT="${PORT:-3100}"
+if [[ ! "$PORT" =~ ^[0-9]{1,5}$ ]] || (( PORT < 1 || PORT > 65535 )); then
+  echo "Invalid SHADOWID_PORT in $ENV_FILE." >&2
+  exit 1
+fi
 
 # Validate configuration without printing interpolated secrets.
 docker compose --env-file "$ENV_FILE" --profile cloudflare config --quiet
@@ -22,7 +28,7 @@ docker compose --env-file "$ENV_FILE" up -d --build
 
 ready=0
 for attempt in $(seq 1 36); do
-  if curl --silent --show-error --fail http://127.0.0.1:3100/api/ready >/dev/null 2>&1; then
+  if curl --silent --show-error --fail http://127.0.0.1:$PORT/api/ready >/dev/null 2>&1; then
     ready=1
     break
   fi
