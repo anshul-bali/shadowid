@@ -2,8 +2,10 @@
 
 Consent-gated, evidence-first personal privacy and identity-exposure review platform. ShadowID searches **public** web sources for an identity you own (or are authorized to represent), links every finding to saved evidence, tracks exposure changes across scans, and keeps uncertain matches flagged for human review.
 
-**Legacy Production (Intact until cutover):** https://shadowid-xi.vercel.app  
+**Legacy Production (fallback until cutover):** https://shadowid-xi.vercel.app  
 **Modernization Branch:** `modernize/oracle-cloudflare`
+
+> **Cloudflare rollout status:** The modernized app is running as private staging on the Oracle VPS. Public Cloudflare ingress is prepared in the optional `cloudflare` Compose profile, but is not live yet: an active Cloudflare DNS zone, a remotely-managed Tunnel token, and successful Oracle + storage readiness (`GET /api/ready` → `200`) are required. Do not treat the legacy Vercel URL as the ShadowID 2.0 deployment.
 
 ---
 
