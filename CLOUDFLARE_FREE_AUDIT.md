@@ -11,7 +11,7 @@
 
 | Resource | Verified Status (`wrangler` + Official Docs) | Verified Free-Plan Limits |
 | :--- | :--- | :--- |
-| **Account & `workers.dev`** | Authenticated via Wrangler (`18e4ff0baa2e282a46765a2e478e9d8d`, `Anshul820319@gmail.com`). Subdomain: `anshul820319.workers.dev`. | **100,000 req/day**, **10 ms CPU time / invocation** (I/O `fetch()` wait excluded), **128 MB RAM**, **50 subrequests / invocation**, **64 MiB uncompressed Worker size**. |
+| **Account & `workers.dev`** | Authenticated via Wrangler (account identifier redacted from public documentation). Subdomain: `anshul820319.workers.dev`. | **100,000 req/day**, **10 ms CPU time / invocation** (I/O `fetch()` wait excluded), **128 MB RAM**, **50 subrequests / invocation**, **64 MiB uncompressed Worker size**. |
 | **Cloudflare D1** | Available (`wrangler d1 list` succeeded, `0` DBs currently). | **10 DBs**, **5 GB** total storage (**500 MB/DB**), **5M rows read/day**, **100k rows written/day**, **50 queries/invocation**, **2 MB max row/BLOB**, **7-day Time Travel**. |
 | **Cloudflare Queues** | Available on Free (`wrangler queues list` succeeded). | **10,000 ops/day** (1 write + 1 read + 1 ack = ~3 ops/message), **24h fixed retention**, **128 KB max message**. |
 | **Cloudflare R2** | **Not enabled** (`wrangler r2 bucket list` returned `[code: 10042] Please enable R2 through the Cloudflare Dashboard`). | Free tier (10 GB/mo, 1M Class A, 10M Class B, $0 egress) requires manual dashboard activation; must not require billing onboarding. |
