@@ -1,5 +1,17 @@
 # ShadowID 2.0 — Phase A Audit Report
 
+## Current rollout status (2026-12-13)
+
+This section supersedes any earlier deployment-status assumptions below; the remaining sections preserve the original Phase A baseline for comparison.
+
+- **Modernized code:** Branch `modernize/oracle-cloudflare`; current work is in Draft PR #1. The PR now contains the Oracle repository/auth/storage migration, persistent worker, privacy features, security tests, Docker staging setup, and Cloudflare Tunnel deployment profile.
+- **Latest CI at time of update:** The previous full validation run passed. The newest run after adding the Cloudflare Compose profile is in progress; check the PR Checks tab before treating it as passed.
+- **Oracle staging:** The Oracle wallet is mounted on `oracle-vps`, but the `ADMIN` credential is unavailable to the VPS automation and provisioning remains blocked. `GET /api/ready` returned `503`; do not expose the staging service publicly until provisioning/migrations and storage health make it return `200`.
+- **Cloudflare:** The account audit showed Workers subdomain `anshul820319.workers.dev`, but `ZONES: []` and `TUNNELS: []`. The repository now includes an optional remotely-managed `cloudflared` Compose profile and a readiness-gated deployment script. A stable custom hostname cannot be published until a domain is added to Cloudflare and its zone is Active, then a tunnel and published hostname route are created.
+- **Vercel:** The existing Vercel production URL remains the fallback and has not been cut over. Before merging a production change to `main`, disable/disconnect Vercel's automatic production deployment so it does not redeploy the Oracle-dependent app on Vercel.
+- **Cutover gate:** Do not merge PR #1 or remove the legacy Vercel deployment until Oracle readiness, Cloudflare HTTPS routing, public end-to-end tests, backup/restore, and rollback have been verified and the owner approves.
+
+
 **Audit Date:** 2026-12-13  
 **Repository:** `anshul-bali/shadowid`  
 **Branch:** `modernize/oracle-cloudflare` (HEAD `777c98f`, 14 commits ahead of `main`, Draft PR #1)  
