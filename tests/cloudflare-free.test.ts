@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runSingleQueueStage } from "@/lib/agents/pipeline";
 import { runWithCloudflareEnv, type ScanStageMessage } from "@/lib/cf-env";
 import { D1DataStore } from "@/lib/db/d1";
@@ -11,6 +11,47 @@ import {
   MAX_D1_BLOB_BYTES,
   PayloadTooLargeForBackendError,
 } from "@/lib/storage";
+
+vi.mock("@/lib/providers/osint", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/providers/osint")>();
+  return {
+    ...actual,
+    collectAuxOsint: vi.fn(async () => ({
+      hits: [
+        {
+          url: "https://github.com/offline-subject",
+          title: "Test Offline Subject · GitHub",
+          excerpt: "GitHub profile for Test Offline Subject.",
+          source_type: "github",
+          query: "Test Offline Subject",
+          relevance: 0.9,
+        },
+      ],
+      log: [{ source: "github", query: "Test Offline Subject", result_count: 1, outcome: "ok" as const, duration_ms: 15, detail: null }],
+    })),
+  };
+});
+
+vi.mock("@/lib/providers/google-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/providers/google-ai")>();
+  return {
+    ...actual,
+    generateJson: vi.fn(async (_sys: string, userPrompt: string) => {
+      if (userPrompt.includes('"classifications"')) {
+        return { classifications: [], connections: [], impersonation: [] };
+      }
+      return { findings: [] };
+    }),
+  };
+});
+
+vi.mock("@/lib/providers/explain", () => ({
+  explainJson: vi.fn(async () => ({
+    summary: "Offline queue stage summary.",
+    narrative: "All four Queue stages executed sequentially.",
+    recommended_actions: [{ title: "Review findings", detail: "Verify saved evidence.", priority: "low" }],
+  })),
+}));
 
 /**
  * Lightweight SQLite-backed D1Database test harness executing the exact D1 migration SQL
