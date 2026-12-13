@@ -3,7 +3,7 @@
 **Audit Date:** 2026-12-13  
 **Source Branch:** `modernize/oracle-cloudflare` (`f9c43e4`)  
 **Target Branch:** `modernize/cloudflare-free-workers`  
-**Target Public URL:** `https://shadowid.anshul820319.workers.dev` (Cloudflare Workers Free, no custom domain)
+**Target Public URL:** `https://shadow-id.anshul820319.workers.dev` (Cloudflare Workers Free, no custom domain)
 
 ---
 
@@ -62,7 +62,7 @@
 Public Visitors (HTTPS)
         │
         ▼
-https://shadowid.anshul820319.workers.dev
+https://shadow-id.anshul820319.workers.dev
   Cloudflare Workers Free (vinext + custom worker/index.ts)
         ├── fetch() ──▶ vinext App Router (SSR / API routes / static ASSETS)
         │                 ├── Web Crypto PBKDF2-SHA256 auth + HttpOnly sessions
@@ -102,7 +102,7 @@ https://shadowid.anshul820319.workers.dev
 | **Cloudflare D1 (`shadowid-db`)** | Provisioned (Free WEUR) | ID `b22a58cf-1f1c-47c1-9bb4-685729057324`; migrations `0001_initial.sql` & `0002_auth_jobs_remediation.sql` applied remotely. |
 | **Cloudflare Queues** | Provisioned (Free) | `shadowid-scans` (producer + consumer, `max_batch_size: 1`, `max_retries: 3`) and `shadowid-scans-dlq`. |
 | **Worker Secrets** | Set via `wrangler secret put` | `DOCUMENT_ENCRYPTION_KEY` generated cleanly via CSPRNG and stored outside Git/config. |
-| **Deployed Worker (`shadowid`)** | Live | `https://shadowid.anshul820319.workers.dev` (Version `941747de-1679-486f-858f-a105131135b9`, `1614.97 KiB` / `458.57 KiB` gzip). |
+| **Deployed Worker (`shadowid`)** | Live | `https://shadow-id.anshul820319.workers.dev` (Version `941747de-1679-486f-858f-a105131135b9`, `1614.97 KiB` / `458.57 KiB` gzip). |
 | **Live E2E HTTP Checks** | PASS | `/api/health` (`200`), `/api/ready` (`200`, `database.backend="d1"`, `storage.backend="d1-encrypted-blobs"`, `queue.configured=true`), `/` (`200`), `/demo` (`200`), `/dashboard` (`307`), `/api/scans` (`401` + `Cache-Control: private, no-store`), `/api/auth/sign-up` (`201`, `email_verified: false`), unverified `/api/auth/sign-in` (`403 EMAIL_UNVERIFIED`). |
 
 > Legacy Oracle VPS staging (`129.225.103.133`), Draft PR #1, `modernize/oracle-cloudflare`, `main`, and legacy Vercel (`https://shadowid-xi.vercel.app`) were left completely untouched.

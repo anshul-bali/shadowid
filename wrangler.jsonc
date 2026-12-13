@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "shadowid",
+  "name": "shadow-id",
   "main": "./worker/index.ts",
   "compatibility_date": "2026-12-13",
   "compatibility_flags": ["nodejs_compat"],
@@ -23,7 +23,7 @@
     ]
   },
   "vars": {
-    "NEXT_PUBLIC_APP_URL": "https://shadowid.anshul820319.workers.dev",
+    "NEXT_PUBLIC_APP_URL": "https://shadow-id.anshul820319.workers.dev",
     "SHADOWID_RUNTIME": "cloudflare-free"
   },
   "d1_databases": [

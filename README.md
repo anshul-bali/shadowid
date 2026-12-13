@@ -2,7 +2,7 @@
 
 Consent-gated, evidence-first personal privacy and identity-exposure review platform. ShadowID searches **public** web sources for an identity you own (or are authorized to represent), links every finding to saved evidence, tracks exposure changes across scans, and keeps uncertain matches flagged for human review.
 
-- **Cloudflare Workers Free Live URL:** https://shadowid.anshul820319.workers.dev
+- **Cloudflare Workers Free Live URL:** https://shadow-id.anshul820319.workers.dev
 - **Cloudflare Workers Free Branch:** `modernize/cloudflare-free-workers`
 - **Oracle/VPS Modernization Branch (untouched):** `modernize/oracle-cloudflare`
 - **Legacy Vercel URL (untouched):** https://shadowid-xi.vercel.app

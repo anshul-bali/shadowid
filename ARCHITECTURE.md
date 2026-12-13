@@ -10,7 +10,7 @@ Browser / Client
    │   └── Private/API routes (/api/*, /dashboard, /scan/*, /reports/*,
    │       /history, /remediation, /documents, /settings) -> Cache-Control: private, no-store
    ▼
-Cloudflare Worker ("shadowid" · worker/index.ts · 10ms CPU Free tier)
+Cloudflare Worker ("shadow-id" · worker/index.ts · 10ms CPU Free tier)
    ├── fetch(request, env, ctx) -> AsyncLocalStorage env bridge -> vinext/server/fetch-handler
    │     ├── Web Crypto PBKDF2-SHA256 auth + revocable D1 auth_sessions
    │     ├── CSRF Origin/Referer + D1-backed multi-isolate sliding-window rate limits
