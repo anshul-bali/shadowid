@@ -1,8 +1,5 @@
 import { Badge, Button, Card, ScoreDial, severityTone } from "@/components/ui";
 
-// Synthetic demo data — hard-coded, clearly labeled, and fully isolated from live scans.
-// Nothing on this page reads from or writes to the database.
-
 const demo = {
   subject: "Jordan A. Example",
   score: 46,
@@ -22,7 +19,7 @@ const demo = {
       confidence: 0.82,
       title: "Home city disclosed on personal blog",
       description:
-        "A personal blog post from 2024 mentions the author's neighborhood and daily commute, which narrows physical location.",
+        "A personal blog post mentions the author's neighborhood and daily commute, which narrows physical location.",
       evidence: "jordanexample.blog/about",
       needsReview: false,
     },
@@ -33,7 +30,7 @@ const demo = {
       confidence: 0.91,
       title: "Handle reuse across four services",
       description:
-        "The same handle 'jexample94' appears on a photo site, a forum, a code host, and a gaming platform, making cross-service correlation easy.",
+        "The same handle 'jexample94' appears on a photo site, a forum, a code host, and a gaming platform.",
       evidence: "pix.example/u/jexample94 · forum.example/@jex94",
       needsReview: false,
     },
@@ -44,7 +41,7 @@ const demo = {
       confidence: 0.77,
       title: "LinkedIn ↔ GitHub ↔ blog tied by name and photo",
       description:
-        "The same full name plus a matching profile photo connects three otherwise separate accounts into one identity graph.",
+        "The same full name plus a matching profile photo connects three separate accounts into one identity graph.",
       evidence: "linked.example/in/jordanexample · git.example/jexample94",
       needsReview: false,
     },
@@ -55,18 +52,18 @@ const demo = {
       confidence: 0.64,
       title: "Lookalike profile 'JordanExample_Official' on a social network",
       description:
-        "An account created recently uses a similar name, the same profile photo, and a bio copied from the submitted LinkedIn — but posts unrelated promotional links. This is an indication for human review, not a confirmed accusation. Conflicting details: different location and link-in-bio domain.",
+        "An account uses a similar name and copied bio text, but posts unrelated promotional links. Flagged for human review — not a confirmed accusation.",
       evidence: "social.example/JordanExample_Official",
       needsReview: true,
-      matching: "Same photo · same name pattern · copied bio",
+      matching: "Same name pattern · copied bio",
       conflicting: "Different city · unrelated external links",
     },
   ],
   actions: [
-    { priority: "high", title: "Review the lookalike profile", detail: "Open the cited URL, compare content, and use the platform's impersonation report flow if it is not yours." },
-    { priority: "medium", title: "Reduce location detail on the blog", detail: "Remove or generalize neighborhood and commute references." },
-    { priority: "medium", title: "Vary reusable handles", detail: "Where practical, use distinct handles per service to slow cross-service correlation." },
-    { priority: "low", title: "Re-scan after changes", detail: "Run a fresh live scan to confirm your footprint changed as expected." },
+    { priority: "high", title: "Review the lookalike profile", detail: "Compare content and use the platform's official impersonation report form manually if unauthorized." },
+    { priority: "medium", title: "Reduce location detail on the blog", detail: "Generalize neighborhood and commute references." },
+    { priority: "medium", title: "Vary reusable handles", detail: "Use distinct handles per service to slow cross-service correlation." },
+    { priority: "low", title: "Re-scan after changes", detail: "Run a fresh live scan and compare in Exposure History." },
   ],
   evidence: [
     { title: "Jordan Example — LinkedIn (public view)", url: "linked.example/in/jordanexample", retrieved: "2026-09-01 10:02 UTC" },
@@ -84,12 +81,12 @@ export default function DemoPage() {
       <div className="rounded-xl border-2 border-yellow-500/50 bg-yellow-500/10 p-4 text-center">
         <p className="font-bold text-yellow-400">SYNTHETIC DEMO — NOT REAL DATA</p>
         <p className="mt-1 text-sm text-muted">
-          Everything below is hard-coded fiction about a made-up person. It never touches live scans, the
-          database, or any external API. For real results, run a consent-based live scan on your own identity.
+          Everything below is deterministic synthetic data. It never touches live user records, the database,
+          or any external AI/search API.
         </p>
-        <div className="mt-3 flex justify-center gap-3">
+        <div className="mt-3 flex flex-wrap justify-center gap-3">
           <Button href="/sign-up">Try a live scan</Button>
-          <Button href="/" variant="secondary">Judge guide</Button>
+          <Button href="/" variant="secondary">Overview</Button>
         </div>
       </div>
 
@@ -189,12 +186,6 @@ export default function DemoPage() {
           Demo URLs use reserved <code>.example</code> domains and are not real pages.
         </p>
       </Card>
-
-      <p className="mt-8 text-center text-sm text-muted">
-        Ready for the real thing?{" "}
-        <a href="/sign-up" className="text-accent underline">Create an account</a> and run a live scan on
-        your own identity — it takes about 1–2 minutes and saves a real report you can return to.
-      </p>
     </div>
   );
 }

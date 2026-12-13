@@ -1,70 +1,97 @@
-import { NextResponse } from "next/server";
-import { getSession } from "@/lib/auth";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { z } from "zod";
+import { privateJson, requireApiAuth } from "@/lib/api-guard";
+
+const actionSchema = z.object({
+  action: z.enum(["cancel", "retry"]),
+});
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const { supabase, user } = await getSession();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiAuth(request);
+  if (!auth.ok) return auth.response;
 
-  const { data: scan, error } = await supabase
-    .from("scans")
-    .select("*")
-    .eq("id", id)
-    .maybeSingle();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  if (!scan) return NextResponse.json({ error: "Scan not found" }, { status: 404 });
-
-  const { data: report } = await supabase
-    .from("reports")
-    .select("id")
-    .eq("scan_id", id)
-    .maybeSingle();
-
-  return NextResponse.json({ scan, report_id: report?.id ?? null });
+  const found = await auth.db.getScan(auth.user.id, id);
+  if (!found) return privateJson({ error: "Scan not found" }, 404);
+  const searchLog = await auth.db.getSearchLogsForScan(auth.user.id, id);
+  return privateJson({ scan: found.scan, job: found.job, report_id: found.reportId, search_log: searchLog });
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const { supabase, user } = await getSession();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiAuth(request);
+  if (!auth.ok) return auth.response;
 
-  const { data: scan } = await supabase
-    .from("scans")
-    .select("id")
-    .eq("id", id)
-    .maybeSingle();
-  if (!scan) return NextResponse.json({ error: "Scan not found" }, { status: 404 });
+  const deleted = await auth.db.deleteScan(auth.user.id, id);
+  if (!deleted) return privateJson({ error: "Scan not found" }, 404);
 
-  const { error } = await supabase.from("scans").delete().eq("id", id);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ ok: true });
+  await auth.db.recordAuditEvent({
+    user_id: auth.user.id,
+    event_type: "scan_deleted",
+    resource_type: "scans",
+    resource_id: id,
+    outcome: "ok",
+  });
+  return privateJson({ ok: true });
 }
 
 export async function POST(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  // Convenience alias so the client can POST /api/scans/[id] to trigger a stage run.
   const { id } = await params;
-  const { supabase, user } = await getSession();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiAuth(request);
+  if (!auth.ok) return auth.response;
 
-  const { data: scan } = await supabase
-    .from("scans")
-    .select("id")
-    .eq("id", id)
-    .maybeSingle();
-  if (!scan) return NextResponse.json({ error: "Scan not found" }, { status: 404 });
+  let body: unknown = {};
+  try {
+    const text = await request.text();
+    if (text) body = JSON.parse(text);
+  } catch {
+    return privateJson({ error: "Invalid JSON body" }, 400);
+  }
 
-  const admin = createAdminClient();
-  const { runScanStage } = await import("@/lib/agents/pipeline");
-  const result = await runScanStage(admin, id);
-  return NextResponse.json(result);
+  const parsed = actionSchema.safeParse(body);
+  if (!parsed.success) {
+    return privateJson(
+      { error: "Specify { action: 'cancel' | 'retry' }. Background worker executes queued scans automatically." },
+      400
+    );
+  }
+
+  if (parsed.data.action === "cancel") {
+    const res = await auth.db.cancelScan(auth.user.id, id);
+    if (!res) return privateJson({ error: "Scan not found" }, 404);
+    await auth.db.recordAuditEvent({
+      user_id: auth.user.id,
+      event_type: "scan_cancelled",
+      resource_type: "scans",
+      resource_id: id,
+      outcome: "ok",
+    });
+    return privateJson({ scan: res.scan, job: res.job });
+  }
+
+  try {
+    const res = await auth.db.retryScan(auth.user.id, id);
+    if (!res) return privateJson({ error: "Scan not found" }, 404);
+    await auth.db.recordAuditEvent({
+      user_id: auth.user.id,
+      event_type: "scan_retried",
+      resource_type: "scans",
+      resource_id: id,
+      outcome: "ok",
+    });
+    return privateJson({ scan: res.scan, job: res.job });
+  } catch (err) {
+    if (err instanceof Error && err.message === "CONSENT_WITHDRAWN") {
+      return privateJson({ error: "Consent was withdrawn for this scan; retry is not permitted." }, 403);
+    }
+    return privateJson({ error: "Unable to retry scan" }, 500);
+  }
 }

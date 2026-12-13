@@ -1,40 +1,20 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { computeShadowScore } from "../score";
-import type { DocumentRow, EvidenceRow, FindingRow, ScanRow, ScanStage, SearchLogRow } from "../types";
-import { tavilySearch } from "../providers/tavily";
-import { collectAuxOsint, fetchProfileHit } from "../providers/osint";
+import type { DataStore, NewEvidenceInput, NewSearchLogInput } from "@/lib/db/interface";
+import { collectAuxOsint, fetchProfileHit, runWithConcurrency } from "@/lib/providers/osint";
+import { tavilySearch } from "@/lib/providers/tavily";
+import { computeShadowScore } from "@/lib/score";
+import { sanitizeErrorMessage } from "@/lib/security/redact";
+import type { ScanJobRow, ScanRow, ScanStage } from "@/lib/types";
 import { runMatchAnalysis } from "./match";
 import { runReportAgent } from "./report";
 import { runResearchAgent } from "./research";
 
 const MAX_QUERIES = 4;
-const STAGE_ORDER: ScanStage[] = ["collecting", "researching", "matching", "reporting"];
-const STAGE_LABELS: Record<string, string> = {
-  collecting: "Collecting public sources (profiles, Tavily, GitHub, Wikipedia, HN, OpenAlex)",
-  researching: "Research Agent reviewing results (Google AI)",
-  matching: "Match Agent checking evidence attribution (Google AI)",
-  reporting: "Report Agent writing explanation (OpenAI) + Shadow Score",
-};
+const MAX_EVIDENCE_ROWS = 60;
 
-async function setStage(admin: SupabaseClient, scanId: string, stage: ScanStage, detail?: string) {
-  await admin
-    .from("scans")
-    .update({ stage, stage_detail: detail ?? STAGE_LABELS[stage] ?? null, updated_at: new Date().toISOString() })
-    .eq("id", scanId);
-}
-
-async function failScan(admin: SupabaseClient, scanId: string, stage: ScanStage, err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
-  // Keep `stage` at the value where the failure happened so retry can resume there.
-  await admin
-    .from("scans")
-    .update({
-      status: "failed",
-      stage_detail: null,
-      error: `Failed during ${stage}: ${message}`.slice(0, 1000),
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", scanId);
+export function computeBackoffSeconds(attempt: number): number {
+  const base = Math.min(120, 10 * Math.pow(2, Math.max(0, attempt - 1)));
+  const jitter = Math.floor(Math.random() * 5);
+  return base + jitter;
 }
 
 function buildQueries(scan: ScanRow): string[] {
@@ -48,30 +28,30 @@ function buildQueries(scan: ScanRow): string[] {
   return [...new Set(queries)].slice(0, MAX_QUERIES);
 }
 
-const MAX_EVIDENCE_ROWS = 60;
-
-interface EvidenceInsert {
-  scan_id: string;
-  user_id: string;
-  url: string;
-  title: string;
-  excerpt: string | null;
-  source_type: string;
-  query: string | null;
-  relevance: number | null;
-  retrieved_at: string;
+class FencedAbortError extends Error {
+  constructor() {
+    super("Job lease expired, cancelled, or consent withdrawn");
+  }
 }
 
-async function stageCollect(admin: SupabaseClient, scan: ScanRow) {
-  await setStage(admin, scan.id, "collecting");
+async function assertNotFenced(db: DataStore, jobId: string, leaseToken: string) {
+  if (await db.isJobFenced(jobId, leaseToken)) {
+    throw new FencedAbortError();
+  }
+}
+
+async function stageCollect(db: DataStore, scan: ScanRow, job: ScanJobRow, leaseToken: string) {
+  const okStart = await db.updateScanStageFenced(scan.id, scan.user_id, job.id, leaseToken, {
+    status: "running",
+    stage: "collecting",
+    stage_detail: "Collecting public sources (profiles, Tavily, GitHub, Wikipedia, HN, OpenAlex)",
+  });
+  if (!okStart) throw new FencedAbortError();
+
   const queries = buildQueries(scan);
   const seen = new Set<string>();
-  const rows: EvidenceInsert[] = [];
-  const log: Omit<SearchLogRow, "id" | "scan_id" | "user_id" | "created_at">[] = [];
-
-  const logSearch = (source: string, query: string | null, count: number, outcome: "ok" | "empty" | "failed", detail?: string) => {
-    log.push({ source, query, result_count: count, outcome, detail: detail?.slice(0, 300) ?? null });
-  };
+  const rows: NewEvidenceInput[] = [];
+  const log: NewSearchLogInput[] = [];
 
   const push = (hit: {
     url: string;
@@ -84,8 +64,6 @@ async function stageCollect(admin: SupabaseClient, scan: ScanRow) {
     if (!hit.url || seen.has(hit.url) || rows.length >= MAX_EVIDENCE_ROWS) return;
     seen.add(hit.url);
     rows.push({
-      scan_id: scan.id,
-      user_id: scan.user_id,
       url: hit.url,
       title: (hit.title || hit.url).slice(0, 300),
       excerpt: hit.excerpt?.slice(0, 1200) ?? null,
@@ -96,177 +74,218 @@ async function stageCollect(admin: SupabaseClient, scan: ScanRow) {
     });
   };
 
-  // 1) Submitted profile links (SSRF-guarded) are the highest-signal evidence.
-  for (const link of scan.profile_links.slice(0, 5)) {
-    await admin.from("scans").update({ stage_detail: `Fetching submitted profile: ${link}` }).eq("id", scan.id);
-    const hit = await fetchProfileHit(link);
-    if (hit) {
-      push({ ...hit, relevance: 1 });
-      logSearch("profile", link, 1, "ok");
-    } else {
-      // A submitted link that could not be retrieved is logged, not hidden.
-      logSearch("profile", link, 0, "failed", "Could not retrieve page (blocked, offline, or non-HTML)");
-    }
-  }
-
-  // 2) Tavily web search over name/handles/context.
-  for (const q of queries) {
-    await admin.from("scans").update({ stage_detail: `Searching: ${q}` }).eq("id", scan.id);
-    try {
-      const results = await tavilySearch(q);
-      for (const r of results) {
-        push({ url: r.url, title: r.title, excerpt: r.content, source_type: "web", query: q, relevance: r.score });
+  // Bounded concurrency across submitted profile links, Tavily queries, and key-free OSINT.
+  const [profileHits, tavilyBundles, aux] = await Promise.all([
+    runWithConcurrency(scan.profile_links.slice(0, 5), 2, async (link) => {
+      const t0 = performance.now();
+      const hit = await fetchProfileHit(link);
+      return { link, hit, durationMs: Math.round(performance.now() - t0) };
+    }),
+    runWithConcurrency(queries, 2, async (q) => {
+      const t0 = performance.now();
+      try {
+        const results = await tavilySearch(q);
+        return { q, results, error: null as string | null, durationMs: Math.round(performance.now() - t0) };
+      } catch (err) {
+        return {
+          q,
+          results: [],
+          error: sanitizeErrorMessage(err, 250),
+          durationMs: Math.round(performance.now() - t0),
+        };
       }
-      logSearch("tavily", q, results.length, results.length > 0 ? "ok" : "empty");
-    } catch (err) {
-      // Web search is best-effort; aux OSINT + profiles may still yield evidence.
-      logSearch("tavily", q, 0, "failed", err instanceof Error ? err.message : String(err));
+    }),
+    collectAuxOsint(scan.subject_name, scan.handles).catch((err) => ({
+      hits: [],
+      log: [
+        {
+          source: "aux_osint",
+          query: scan.subject_name,
+          result_count: 0,
+          outcome: "failed" as const,
+          duration_ms: 0,
+          detail: sanitizeErrorMessage(err, 200),
+        },
+      ],
+    })),
+  ]);
+
+  await assertNotFenced(db, job.id, leaseToken);
+
+  for (const p of profileHits) {
+    if (p.hit) {
+      push({ ...p.hit, relevance: 1 });
+      log.push({ source: "profile", query: p.link, result_count: 1, outcome: "ok", duration_ms: p.durationMs, detail: null });
+    } else {
+      log.push({
+        source: "profile",
+        query: p.link,
+        result_count: 0,
+        outcome: "failed",
+        duration_ms: p.durationMs,
+        detail: "Could not retrieve page (blocked, offline, or non-HTML)",
+      });
     }
   }
 
-  // 3) Key-free auxiliary OSINT (GitHub, Hacker News, Wikipedia, OpenAlex).
-  await admin.from("scans").update({ stage_detail: "Checking public sources (GitHub, Wikipedia, HN, OpenAlex)" }).eq("id", scan.id);
-  try {
-    const aux = await collectAuxOsint(scan.subject_name, scan.handles);
-    for (const hit of aux.hits) {
-      push({ url: hit.url, title: hit.title, excerpt: hit.excerpt, source_type: hit.source_type, query: hit.query, relevance: 0.5 });
+  for (const tb of tavilyBundles) {
+    if (tb.error) {
+      log.push({
+        source: "tavily",
+        query: tb.q,
+        result_count: 0,
+        outcome: "failed",
+        duration_ms: tb.durationMs,
+        detail: tb.error,
+      });
+    } else {
+      for (const r of tb.results) {
+        push({ url: r.url, title: r.title, excerpt: r.content, source_type: "web", query: tb.q, relevance: r.score });
+      }
+      log.push({
+        source: "tavily",
+        query: tb.q,
+        result_count: tb.results.length,
+        outcome: tb.results.length > 0 ? "ok" : "empty",
+        duration_ms: tb.durationMs,
+        detail: null,
+      });
     }
-    for (const entry of aux.log) {
-      logSearch(entry.source, entry.query, entry.result_count, entry.outcome, entry.detail);
-    }
-  } catch (err) {
-    logSearch("aux_osint", scan.subject_name, 0, "failed", err instanceof Error ? err.message : String(err));
   }
 
-  if (rows.length > 0) await admin.from("source_evidence").insert(rows);
-  if (log.length > 0) {
-    await admin.from("search_log").insert(
-      log.map((l) => ({ ...l, scan_id: scan.id, user_id: scan.user_id }))
-    );
+  for (const hit of aux.hits) {
+    push({ url: hit.url, title: hit.title, excerpt: hit.excerpt, source_type: hit.source_type, query: hit.query, relevance: 0.5 });
   }
+  for (const entry of aux.log) {
+    log.push({
+      source: entry.source,
+      query: entry.query,
+      result_count: entry.result_count,
+      outcome: entry.outcome,
+      duration_ms: entry.duration_ms,
+      detail: entry.detail ?? null,
+    });
+  }
+
+  const saved = await db.saveEvidenceAndSearchLogFenced(scan.id, scan.user_id, job.id, leaseToken, rows, log);
+  if (!saved) throw new FencedAbortError();
+
   const webCount = rows.filter((r) => r.source_type === "web").length;
   const auxCount = rows.length - webCount;
-  await setStage(
-    admin,
+  await db.updateScanStageFenced(scan.id, scan.user_id, job.id, leaseToken, {
+    stage: "researching",
+    stage_detail: `${rows.length} public page(s) saved (${auxCount} direct/OSINT, ${webCount} web search) across ${log.length} queries`,
+  });
+}
+
+async function stageResearch(db: DataStore, scan: ScanRow, job: ScanJobRow, leaseToken: string) {
+  const ok = await db.updateScanStageFenced(scan.id, scan.user_id, job.id, leaseToken, {
+    stage: "researching",
+    stage_detail: "Research Agent reviewing retrieved public evidence",
+  });
+  if (!ok) throw new FencedAbortError();
+
+  const evidence = await db.getEvidenceForScan(scan.user_id, scan.id);
+  const findings = await runResearchAgent(scan, evidence);
+
+  const saved = await db.saveFindingsFenced(
     scan.id,
-    "researching",
-    `${rows.length} public page(s) saved as evidence (${auxCount} from profiles/direct sources, ${webCount} from web search) across ${log.length} source query(s)`
+    scan.user_id,
+    job.id,
+    leaseToken,
+    "research",
+    findings.map((f) => ({
+      finding_type: f.finding_type,
+      title: f.title,
+      description: f.description,
+      severity: f.severity,
+      confidence: f.confidence,
+      needs_review: f.needs_review,
+      evidence_ids: f.evidence_ids,
+      data: {},
+    }))
   );
+  if (!saved) throw new FencedAbortError();
+
+  await db.updateScanStageFenced(scan.id, scan.user_id, job.id, leaseToken, {
+    stage: "matching",
+    stage_detail: `${findings.length} research finding(s) recorded`,
+  });
 }
 
-async function stageResearch(admin: SupabaseClient, scan: ScanRow) {
-  await setStage(admin, scan.id, "researching");
-  const { data: evidence } = await admin
-    .from("source_evidence")
-    .select("*")
-    .eq("scan_id", scan.id)
-    .order("relevance", { ascending: false });
-  const findings = await runResearchAgent(scan, (evidence ?? []) as EvidenceRow[]);
-  if (findings.length > 0) {
-    await admin.from("agent_findings").insert(
-      findings.map((f) => ({
-        scan_id: scan.id,
-        user_id: scan.user_id,
-        agent: "research",
-        finding_type: f.finding_type,
-        title: f.title.slice(0, 300),
-        description: f.description?.slice(0, 2000) ?? null,
-        severity: f.severity,
-        confidence: f.confidence,
-        needs_review: f.needs_review,
-        evidence_ids: f.evidence_ids,
-        data: {},
-      }))
-    );
-  }
-  await setStage(admin, scan.id, "matching", `${findings.length} research finding(s) recorded`);
-}
+async function stageMatch(db: DataStore, scan: ScanRow, job: ScanJobRow, leaseToken: string) {
+  const ok = await db.updateScanStageFenced(scan.id, scan.user_id, job.id, leaseToken, {
+    stage: "matching",
+    stage_detail: "Match Agent checking verbatim attribution and connections",
+  });
+  if (!ok) throw new FencedAbortError();
 
-async function stageMatch(admin: SupabaseClient, scan: ScanRow) {
-  await setStage(admin, scan.id, "matching");
-  const { data: evidence } = await admin
-    .from("source_evidence")
-    .select("*")
-    .eq("scan_id", scan.id)
-    .order("relevance", { ascending: false });
-  const evidenceRows = (evidence ?? []) as EvidenceRow[];
+  const evidence = await db.getEvidenceForScan(scan.user_id, scan.id);
+  const { classifications, findings } = await runMatchAnalysis(scan, evidence);
 
-  const { classifications, findings } = await runMatchAnalysis(scan, evidenceRows);
+  const applied = await db.applyMatchClassificationsFenced(
+    scan.id,
+    scan.user_id,
+    job.id,
+    leaseToken,
+    classifications.map((c) => ({
+      evidence_id: c.evidence_id,
+      status: c.status,
+      matching_quotes: c.matching_quotes,
+      conflicting_quotes: c.conflicting_quotes,
+      reasoning: c.reasoning || null,
+      similarity: c.similarity,
+    }))
+  );
+  if (!applied) throw new FencedAbortError();
 
-  // Persist the agent's per-page classification (user can correct it later).
-  const now = new Date().toISOString();
-  for (const c of classifications) {
-    await admin
-      .from("source_evidence")
-      .update({
-        match_status: c.status,
-        match_quotes: c.matching_quotes,
-        match_conflicting: c.conflicting_quotes,
-        match_notes: c.reasoning || null,
-        match_similarity: c.similarity,
-        match_reviewed_by: "agent",
-        match_reviewed_at: now,
-      })
-      .eq("id", c.evidence_id)
-      .eq("scan_id", scan.id);
-  }
-
-  if (findings.length > 0) {
-    await admin.from("agent_findings").insert(
-      findings.map((f) => ({
-        scan_id: scan.id,
-        user_id: scan.user_id,
-        agent: "match",
-        finding_type: f.finding_type,
-        title: f.title.slice(0, 300),
-        description: f.description?.slice(0, 2000) ?? null,
-        severity: f.severity,
-        confidence: f.confidence,
-        needs_review: f.needs_review,
-        evidence_ids: f.evidence_ids,
-        data: f.data ?? {},
-      }))
-    );
-  }
+  const saved = await db.saveFindingsFenced(
+    scan.id,
+    scan.user_id,
+    job.id,
+    leaseToken,
+    "match",
+    findings.map((f) => ({
+      finding_type: f.finding_type,
+      title: f.title,
+      description: f.description,
+      severity: f.severity,
+      confidence: f.confidence,
+      needs_review: f.needs_review,
+      evidence_ids: f.evidence_ids,
+      data: f.data,
+    }))
+  );
+  if (!saved) throw new FencedAbortError();
 
   const confirmed = classifications.filter((c) => c.status === "confirmed").length;
   const possible = classifications.filter((c) => c.status === "possible").length;
   const rejected = classifications.filter((c) => c.status === "rejected").length;
-  await setStage(
-    admin,
-    scan.id,
-    "reporting",
-    `Classified ${classifications.length} page(s): ${confirmed} confirmed, ${possible} possible, ${rejected} rejected · ${findings.length} match finding(s)`
-  );
+  await db.updateScanStageFenced(scan.id, scan.user_id, job.id, leaseToken, {
+    stage: "reporting",
+    stage_detail: `Classified ${classifications.length} page(s): ${confirmed} confirmed, ${possible} possible, ${rejected} rejected`,
+  });
 }
 
-async function stageReport(admin: SupabaseClient, scan: ScanRow) {
-  await setStage(admin, scan.id, "reporting", "Computing Shadow Score and generating report");
+async function stageReport(db: DataStore, scan: ScanRow, job: ScanJobRow, leaseToken: string) {
+  const ok = await db.updateScanStageFenced(scan.id, scan.user_id, job.id, leaseToken, {
+    stage: "reporting",
+    stage_detail: "Computing deterministic Shadow Score and generating report",
+  });
+  if (!ok) throw new FencedAbortError();
 
-  const { data: findingsRaw } = await admin
-    .from("agent_findings")
-    .select("*")
-    .eq("scan_id", scan.id);
-  const findings = (findingsRaw ?? []) as FindingRow[];
-
-  const { data: docsRaw } = await admin
-    .from("documents")
-    .select("*")
-    .eq("scan_id", scan.id);
-  const documents = (docsRaw ?? []) as DocumentRow[];
-
-  const { data: evidenceRaw } = await admin
-    .from("source_evidence")
-    .select("*")
-    .eq("scan_id", scan.id);
-  const evidence = (evidenceRaw ?? []) as EvidenceRow[];
+  const [findings, documents, evidence] = await Promise.all([
+    db.getFindingsForScan(scan.user_id, scan.id),
+    db.getDocumentsForScan(scan.user_id, scan.id),
+    db.getEvidenceForScan(scan.user_id, scan.id),
+  ]);
 
   const { score, breakdown, uncertaintyNotes } = computeShadowScore(findings, documents, evidence);
 
   let narrative: string | null = null;
   let summary = "Scan completed. The Shadow Score and findings below are based solely on the saved evidence.";
   let narrativeError: string | null = null;
-  let actions: { title: string; detail: string; priority: string }[] = [];
+  let actions: { title: string; detail: string; priority: "low" | "medium" | "high" | "critical" }[] = [];
 
   try {
     const out = await runReportAgent(breakdown, score, findings, uncertaintyNotes);
@@ -274,20 +293,10 @@ async function stageReport(admin: SupabaseClient, scan: ScanRow) {
     summary = out.summary;
     actions = out.recommended_actions;
   } catch (err) {
-    // Provider failure is surfaced in the report; the scan itself still completes
-    // because the score and findings come from auditable server code and saved data.
-    narrativeError = err instanceof Error ? err.message : String(err);
+    narrativeError = sanitizeErrorMessage(err, 400);
   }
 
-  const { data: existingReport } = await admin
-    .from("reports")
-    .select("id")
-    .eq("scan_id", scan.id)
-    .maybeSingle();
-
-  const reportRow = {
-    scan_id: scan.id,
-    user_id: scan.user_id,
+  const done = await db.upsertReportAndCompleteScanFenced(scan.id, scan.user_id, job.id, leaseToken, {
     shadow_score: score,
     score_breakdown: breakdown,
     summary,
@@ -295,107 +304,64 @@ async function stageReport(admin: SupabaseClient, scan: ScanRow) {
     narrative_error: narrativeError,
     recommended_actions: actions,
     uncertainty_notes: uncertaintyNotes,
-  };
-
-  if (existingReport) {
-    await admin.from("reports").update(reportRow).eq("id", existingReport.id);
-  } else {
-    await admin.from("reports").insert(reportRow);
-  }
-
-  await admin
-    .from("scans")
-    .update({
-      status: "completed",
-      stage: "done",
-      stage_detail: null,
-      error: null,
-      shadow_score: score,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", scan.id);
+  });
+  if (!done) throw new FencedAbortError();
 }
 
-export interface RunResult {
-  scan: ScanRow;
-  done: boolean;
-}
+export async function runJobPipeline(
+  db: DataStore,
+  job: ScanJobRow,
+  options: { leaseSeconds?: number; heartbeatIntervalMs?: number } = {}
+): Promise<{ outcome: "completed" | "fenced" | "requeued" | "failed" }> {
+  const leaseSeconds = options.leaseSeconds ?? 120;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 25_000;
+  const leaseToken = job.lease_token;
+  if (!leaseToken) return { outcome: "fenced" };
 
-export async function runScanStage(admin: SupabaseClient, scanId: string): Promise<RunResult> {
-  const { data: scanRaw, error } = await admin
-    .from("scans")
-    .select("*")
-    .eq("id", scanId)
-    .maybeSingle();
-  if (error || !scanRaw) throw new Error(`Scan ${scanId} not found`);
-  const scan = scanRaw as ScanRow;
+  let fencedByHeartbeat = false;
+  const timer = setInterval(() => {
+    void db.heartbeatJob(job.id, leaseToken, leaseSeconds).then((alive) => {
+      if (!alive) fencedByHeartbeat = true;
+    }).catch(() => undefined);
+  }, heartbeatIntervalMs);
 
-  if (scan.status === "completed") return { scan, done: true };
-
-  // Retry after failure: clean up the failed stage's partial output and resume there.
-  if (scan.status === "failed") {
-    const failedStage: ScanStage = STAGE_ORDER.includes(scan.stage) ? scan.stage : "collecting";
-    if (failedStage === "collecting") {
-      await admin.from("source_evidence").delete().eq("scan_id", scanId);
-      await admin.from("search_log").delete().eq("scan_id", scanId);
-    } else if (failedStage === "researching") {
-      await admin.from("agent_findings").delete().eq("scan_id", scanId).eq("agent", "research");
-    } else if (failedStage === "matching") {
-      await admin.from("agent_findings").delete().eq("scan_id", scanId).eq("agent", "match");
-      // Reset agent classifications so the re-run reclassifies cleanly, but keep
-      // any user corrections (match_reviewed_by='user') intact.
-      await admin
-        .from("source_evidence")
-        .update({
-          match_status: "unreviewed",
-          match_quotes: [],
-          match_conflicting: [],
-          match_notes: null,
-          match_similarity: null,
-          match_reviewed_by: null,
-          match_reviewed_at: null,
-        })
-        .eq("scan_id", scanId)
-        .neq("match_reviewed_by", "user");
-    } else {
-      await admin.from("reports").delete().eq("scan_id", scanId);
-    }
-    await admin
-      .from("scans")
-      .update({ status: "running", stage: failedStage, error: null, updated_at: new Date().toISOString() })
-      .eq("id", scanId);
-    scan.status = "running";
-    scan.stage = failedStage;
-  }
-
-  await admin.from("scans").update({ status: "running", updated_at: new Date().toISOString() }).eq("id", scanId);
-
-  const currentStage: ScanStage = scan.stage === "queued" ? "collecting" : scan.stage;
+  let currentStage: ScanStage = "collecting";
   try {
-    switch (currentStage) {
-      case "collecting":
-        await stageCollect(admin, scan);
-        break;
-      case "researching":
-        await stageResearch(admin, scan);
-        break;
-      case "matching":
-        await stageMatch(admin, scan);
-        break;
-      case "reporting":
-        await stageReport(admin, scan);
-        return { scan: { ...scan, status: "completed", stage: "done" }, done: true };
-      default:
-        break;
-    }
-  } catch (err) {
-    await failScan(admin, scanId, currentStage, err);
-    const { data: failed } = await admin.from("scans").select("*").eq("id", scanId).maybeSingle();
-    return { scan: (failed ?? scan) as ScanRow, done: false };
-  }
+    const scan = await db.getScanForWorker(job.scan_id, job.user_id, job.id, leaseToken);
+    if (!scan) return { outcome: "fenced" };
+    if (scan.status === "completed") return { outcome: "completed" };
 
-  const nextIndex = STAGE_ORDER.indexOf(currentStage) + 1;
-  const done = nextIndex >= STAGE_ORDER.length;
-  const { data: updated } = await admin.from("scans").select("*").eq("id", scanId).maybeSingle();
-  return { scan: (updated ?? scan) as ScanRow, done };
+    const resumeFrom = scan.stage === "queued" ? "collecting" : scan.stage;
+    const stages: ScanStage[] = ["collecting", "researching", "matching", "reporting"];
+    const startIdx = Math.max(0, stages.indexOf(resumeFrom));
+
+    for (let i = startIdx; i < stages.length; i++) {
+      if (fencedByHeartbeat) throw new FencedAbortError();
+      currentStage = stages[i];
+      if (currentStage === "collecting") await stageCollect(db, scan, job, leaseToken);
+      else if (currentStage === "researching") await stageResearch(db, scan, job, leaseToken);
+      else if (currentStage === "matching") await stageMatch(db, scan, job, leaseToken);
+      else if (currentStage === "reporting") await stageReport(db, scan, job, leaseToken);
+    }
+
+    await db.recordAuditEvent({
+      user_id: scan.user_id,
+      event_type: "scan_completed",
+      resource_type: "scans",
+      resource_id: scan.id,
+      outcome: "ok",
+    });
+    return { outcome: "completed" };
+  } catch (err) {
+    if (err instanceof FencedAbortError || fencedByHeartbeat) {
+      return { outcome: "fenced" };
+    }
+    const msg = sanitizeErrorMessage(err, 500);
+    const isPermanent = /401|403|not configured|CONSENT_WITHDRAWN/i.test(msg);
+    const backoff = isPermanent ? 0 : computeBackoffSeconds(job.attempt_count);
+    await db.failOrRequeueJobFenced(job.id, job.scan_id, job.user_id, leaseToken, currentStage, msg, backoff);
+    return { outcome: job.attempt_count < job.max_attempts && backoff > 0 ? "requeued" : "failed" };
+  } finally {
+    clearInterval(timer);
+  }
 }

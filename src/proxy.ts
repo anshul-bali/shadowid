@@ -1,57 +1,62 @@
-import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { SESSION_COOKIE_NAME } from "@/lib/auth/session";
+import { PRIVATE_NO_STORE_HEADERS } from "@/lib/security/redact";
 
-const PROTECTED_PREFIXES = ["/dashboard", "/scan", "/reports"];
+const PROTECTED_PREFIXES = [
+  "/dashboard",
+  "/scan",
+  "/reports",
+  "/history",
+  "/remediation",
+  "/documents",
+  "/settings",
+  "/status",
+];
 const AUTH_PAGES = ["/sign-in", "/sign-up"];
 
-export default async function proxy(request: NextRequest) {
-  let supabaseResponse = NextResponse.next({ request });
-
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          supabaseResponse = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
-          );
-        },
-      },
-    }
-  );
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+export default function proxy(request: NextRequest) {
+  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const hasToken = Boolean(token && token.startsWith("shw_"));
   const { pathname } = request.nextUrl;
+
   const isProtected = PROTECTED_PREFIXES.some(
     (p) => pathname === p || pathname.startsWith(`${p}/`)
   );
 
-  if (!user && isProtected) {
+  if (!hasToken && isProtected) {
     const url = request.nextUrl.clone();
     url.pathname = "/sign-in";
     url.search = `?next=${encodeURIComponent(pathname)}`;
     return NextResponse.redirect(url);
   }
 
-  if (user && AUTH_PAGES.includes(pathname)) {
+  if (hasToken && AUTH_PAGES.includes(pathname)) {
     const url = request.nextUrl.clone();
     url.pathname = "/dashboard";
     url.search = "";
     return NextResponse.redirect(url);
   }
 
-  return supabaseResponse;
+  const res = NextResponse.next();
+  if (isProtected) {
+    for (const [k, v] of Object.entries(PRIVATE_NO_STORE_HEADERS)) {
+      res.headers.set(k, v);
+    }
+  }
+  return res;
 }
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/scan/:path*", "/reports/:path*", "/sign-in", "/sign-up"],
+  matcher: [
+    "/dashboard/:path*",
+    "/scan/:path*",
+    "/reports/:path*",
+    "/history/:path*",
+    "/remediation/:path*",
+    "/documents/:path*",
+    "/settings/:path*",
+    "/status/:path*",
+    "/sign-in",
+    "/sign-up",
+  ],
 };

@@ -1,52 +1,37 @@
-import { NextResponse } from "next/server";
-import { getSession } from "@/lib/auth";
 import { runReportAgent } from "@/lib/agents/report";
-import type { FindingRow, ReportRow, ScoreBreakdown } from "@/lib/types";
+import { privateJson, requireApiAuth } from "@/lib/api-guard";
+import { sanitizeErrorMessage } from "@/lib/security/redact";
 
 export async function POST(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const { supabase, user } = await getSession();
-  if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  const auth = await requireApiAuth(request, {
+    rateBucket: "reports:regen",
+    maxRequests: 10,
+    windowMs: 60 * 60_000,
+  });
+  if (!auth.ok) return auth.response;
 
-  const { data: reportRaw } = await supabase
-    .from("reports")
-    .select("*")
-    .eq("id", id)
-    .maybeSingle();
-  if (!reportRaw) return NextResponse.json({ error: "Report not found" }, { status: 404 });
-  const report = reportRaw as ReportRow;
-
-  const { data: findingsRaw } = await supabase
-    .from("agent_findings")
-    .select("*")
-    .eq("scan_id", report.scan_id);
-  const findings = (findingsRaw ?? []) as FindingRow[];
+  const bundle = await auth.db.getReportBundle(auth.user.id, id);
+  if (!bundle) return privateJson({ error: "Report not found" }, 404);
 
   try {
     const out = await runReportAgent(
-      report.score_breakdown as ScoreBreakdown,
-      report.shadow_score,
-      findings,
-      report.uncertainty_notes ?? ""
+      bundle.report.score_breakdown,
+      bundle.report.shadow_score,
+      bundle.findings,
+      bundle.report.uncertainty_notes ?? ""
     );
-    const { data: updated, error } = await supabase
-      .from("reports")
-      .update({
-        summary: out.summary,
-        narrative: out.narrative,
-        narrative_error: null,
-        recommended_actions: out.recommended_actions,
-      })
-      .eq("id", id)
-      .select()
-      .single();
-    if (error) throw new Error(error.message);
-    return NextResponse.json({ report: updated });
+    const updated = await auth.db.updateReportNarrative(auth.user.id, id, {
+      summary: out.summary,
+      narrative: out.narrative,
+      narrative_error: null,
+      recommended_actions: out.recommended_actions,
+    });
+    return privateJson({ report: updated });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: message }, { status: 502 });
+    return privateJson({ error: sanitizeErrorMessage(err, 300) }, 502);
   }
 }
