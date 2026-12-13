@@ -46,3 +46,13 @@ server.log
 
 .vercel
 .env*
+
+# Public configuration template only
+!.env.example
+# Oracle wallet and private key material
+*.key
+*.sso
+*.p12
+wallet/
+wallets/
+Wallet_*.zip
