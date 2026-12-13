@@ -12,6 +12,7 @@ jobs:
     env:
       NEXT_PUBLIC_APP_URL: http://127.0.0.1:3100
       NEXT_PUBLIC_APP_NAME: ShadowID
+      CLOUDFLARE_TUNNEL_TOKEN: ci-placeholder-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -38,3 +39,7 @@ jobs:
         run: |
           docker build --target web -t shadowid-web:ci .
           docker build --target worker -t shadowid-worker:ci .
+      - name: Validate Docker Compose and optional Cloudflare ingress profile
+        run: |
+          cp .env.example .env.staging
+          docker compose --env-file .env.staging --profile cloudflare config --quiet
