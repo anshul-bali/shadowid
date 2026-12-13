@@ -1,0 +1,14 @@
+# Cloudflare Zero Trust Tunnel configuration template for ShadowID staging/production.
+# Install on oracle-vps at /etc/cloudflared/config.yml once a Cloudflare zone & tunnel ID exist.
+# Never open public port 3100 in VPS iptables; cloudflared connects outbound to Cloudflare Edge.
+
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_UUID.json
+
+ingress:
+  - hostname: staging-shadowid.REPLACE_WITH_YOUR_DOMAIN
+    service: http://127.0.0.1:3100
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+  - service: http_status:404

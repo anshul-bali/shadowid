@@ -1,24 +1,36 @@
 services:
-  shadowid:
+  shadowid-web:
     build:
       context: .
+      target: web
       args:
-        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:?Set staging Supabase URL}
-        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:?Set staging public key}
-        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:?Set staging application URL}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://127.0.0.1:3100}
         NEXT_PUBLIC_APP_NAME: ShadowID
+    container_name: shadowid-web
     env_file:
       - .env.staging
+    environment:
+      NODE_OPTIONS: "--max-old-space-size=160"
+      STORAGE_LOCAL_DIR: /var/lib/shadowid/storage
     ports:
       - "127.0.0.1:${SHADOWID_PORT:-3100}:3000"
+    volumes:
+      - /opt/infra/secrets/wallets/atp1:/opt/oracle/wallet:ro
+      - shadowid_private_storage:/var/lib/shadowid/storage
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32M
     init: true
     restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.75
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 30s
+      start_period: 20s
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -28,3 +40,46 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    networks:
+      - net_shadowid
+
+  shadowid-worker:
+    build:
+      context: .
+      target: worker
+    container_name: shadowid-worker
+    env_file:
+      - .env.staging
+    environment:
+      NODE_OPTIONS: "--max-old-space-size=110"
+      WORKER_CONCURRENCY: "2"
+      WORKER_POLL_MS: "3000"
+      WORKER_LEASE_SECONDS: "120"
+    volumes:
+      - /opt/infra/secrets/wallets/atp1:/opt/oracle/wallet:ro
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32M
+    init: true
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.50
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - net_shadowid
+
+volumes:
+  shadowid_private_storage:
+
+networks:
+  net_shadowid:
+    driver: bridge

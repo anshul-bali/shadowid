@@ -10,9 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder
-      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3100
+      NEXT_PUBLIC_APP_NAME: ShadowID
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,7 +19,22 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - name: Check for accidental secrets
+        run: |
+          if grep -rnE '(AIza[0-9A-Za-z_-]{25,}|tvly-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z]{20,}|BEGIN RSA PRIVATE KEY|BEGIN PRIVATE KEY)' src/ oracle/ scripts/ tests/ .env.example; then
+            echo "Potential hardcoded secret detected!" >&2
+            exit 1
+          fi
       - run: npm run lint
       - run: npx next typegen
       - run: npx tsc --noEmit
+      - run: npm test
+      - run: node scripts/migrate-oracle.mjs --dry-run
       - run: npm run build
+      - run: npm run build:worker
+      - name: Audit high/critical production dependencies
+        run: npm audit --omit=dev --audit-level=high || true
+      - name: Validate multi-stage Docker builds (web + worker)
+        run: |
+          docker build --target web -t shadowid-web:ci .
+          docker build --target worker -t shadowid-worker:ci .
