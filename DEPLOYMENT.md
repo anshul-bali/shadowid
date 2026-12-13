@@ -42,14 +42,37 @@ docker stats --no-stream shadowid-web shadowid-worker
 
 ---
 
-## 4. Cloudflare Tunnel Setup (When a DNS Zone Is Attached)
+## 4. Cloudflare Tunnel Setup (Required for the public Cloudflare URL)
 
-1. Authenticate `cloudflared tunnel login` on `oracle-vps` and create a tunnel:
+A stable public hostname requires a domain/zone active in the same Cloudflare account. The repository's current account audit reported `ZONES: []` and `TUNNELS: []`; attach the domain and create the tunnel before this step can complete.
+
+1. Add your domain to Cloudflare and update its nameservers at your registrar. Wait until the zone is Active.
+2. In Cloudflare Dashboard, open **Networks → Tunnels → Create tunnel**. Choose the Docker connector and create a remotely-managed tunnel named `shadowid-shadowid` (or another unique name).
+3. Under **Published application routes**, create the hostname you want (for example, `shadowid.example.com`) and set the service URL to **`http://shadowid-web:3000`**. This hostname resolves inside the private `net_shadowid` Docker network. Do not route to the public VPS IP or expose port 3100.
+4. Copy the tunnel token once. On `oracle-vps`, add it to `.env.staging` as `CLOUDFLARE_TUNNEL_TOKEN=<token>`. Keep this file outside Git, set `chmod 600 .env.staging`, and never paste the token into a GitHub issue, commit, or chat.
+5. Confirm Oracle migrations have been applied and the local readiness endpoint returns **HTTP 200**. The web container health check now uses `/api/ready`; the Cloudflare service is gated on that health check.
+6. Run the readiness-gated deployment script:
    ```bash
-   cloudflared tunnel create shadowid-staging
-   cloudflared tunnel route dns shadowid-staging staging-shadowid.<your-domain>
+   bash scripts/deploy-cloudflare.sh .env.staging
    ```
-2. Install `cloudflare/tunnel-ingress.yml` with your tunnel UUID and hostname, apply `cloudflare/cache-and-waf-rules.md`, and start `cloudflared`.
+   The script starts the private web/worker first, waits up to three minutes for database + storage readiness, and starts the optional Cloudflare connector only after readiness succeeds.
+7. Verify the tunnel reports **Healthy** in Cloudflare. From an external network, test:
+   ```bash
+   curl -I https://shadowid.example.com/
+   curl -i https://shadowid.example.com/api/health
+   curl -i https://shadowid.example.com/api/ready
+   ```
+   Confirm `/api/ready` returns HTTP 200, authenticated routes remain private/no-store, and the full sign-up → verify email → sign-in → consent → scan → report → deletion flow works.
+
+The Compose connector is optional and is started only with the `cloudflare` profile. To start/stop it manually:
+```bash
+docker compose --env-file .env.staging --profile cloudflare up -d
+docker compose --env-file .env.staging stop shadowid-cloudflared
+```
+
+For a temporary, non-production preview without a Cloudflare zone, run `cloudflared tunnel --url http://127.0.0.1:3100` on the VPS. It returns a random `trycloudflare.com` URL that changes and exists only while the process runs; do not use it as the permanent production hostname.
+
+`cloudflare/tunnel-ingress.yml` is the alternative for a host-installed, locally-managed tunnel. Do not run both tunnel methods for the same hostname.
 
 ---
 
