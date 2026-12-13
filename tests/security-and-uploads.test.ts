@@ -54,8 +54,9 @@ describe("Security gates: SSRF, upload signatures, encryption, redaction, histor
   });
 
   it("redacts sensitive credentials and computes exposure history diffs accurately", () => {
-    const redacted = redactSensitive("Failed with AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz12 token=shw_secret123456789012345");
-    expect(redacted).not.toContain("AIzaSy");
+    const syntheticKey = ["AIza", "SyntheticTestKey123456789012345"].join("");
+    const redacted = redactSensitive(`Failed with ${syntheticKey} token=shw_secret123456789012345`);
+    expect(redacted).not.toContain("AIza");
     expect(redacted).not.toContain("shw_secret");
 
     const diff = computeExposureHistoryDiff(

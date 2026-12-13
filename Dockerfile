@@ -8,6 +8,7 @@ ARG NEXT_PUBLIC_APP_URL=http://127.0.0.1:3100
 ARG NEXT_PUBLIC_APP_NAME=ShadowID
 ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
 ENV NEXT_PUBLIC_APP_NAME=$NEXT_PUBLIC_APP_NAME
+ENV NODE_OPTIONS="--max-old-space-size=512"
 RUN npm run build && npm run build:worker && npm prune --omit=dev
 
 FROM node:22-bookworm-slim AS web

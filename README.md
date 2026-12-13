@@ -1,56 +1,56 @@
-# ShadowID
+# ShadowID 2.0
 
-Consent-gated, evidence-first identity-exposure scanner. ShadowID searches **public** web sources for an identity you own (or are authorized to submit) and shows what is exposed, what connects across sources, and what may look like impersonation. Every finding cites saved evidence; nothing is fabricated, and uncertain matches are flagged for human review.
+Consent-gated, evidence-first personal privacy and identity-exposure review platform. ShadowID searches **public** web sources for an identity you own (or are authorized to represent), links every finding to saved evidence, tracks exposure changes across scans, and keeps uncertain matches flagged for human review.
 
-**Live (production):** https://shadowid-xi.vercel.app
+**Legacy Production (Intact until cutover):** https://shadowid-xi.vercel.app  
+**Modernization Branch:** `modernize/oracle-cloudflare`
 
-## How it works
+---
 
-1. **Consent & submit** — you enter your own name, handles, and profile links and explicitly consent to a public-source search. No scan runs without consent.
-2. **Evidence collection** — server-side Tavily search plus key-free OSINT collectors (GitHub, Wikipedia, Hacker News, OpenAlex, direct profile fetches). Each query, URL, title, retrieval time, excerpt, and outcome is saved. "No result" is never treated as proof of no exposure.
-3. **Three focused agents** — a Research Agent extracts identity signals, a Match Agent classifies each page (Confirmed / Possible / Rejected) requiring quoted evidence, and a Report Agent explains supported risks. Text generation uses Google AI with a DeepSeek → Groq fallback chain; document OCR/vision uses Google AI.
-4. **Experimental Shadow Score** — a deterministic, auditable server calculation (not AI) combining reviewed exposure, cross-source connections, impersonation indicators, and document anomalies. Only **confirmed** pages count toward the score until you review the rest.
+## Key Capabilities
 
-Findings are evidence for human review, never confirmed accusations. Impersonation is always "possible, pending review."
+1. **Verified Consent & Authority:** Email verification is required before live scans or document uploads. Every scan records explicit authority basis and persisted consent atomically with the queued job.
+2. **Persistent Background Worker:** Scans run in a dedicated Oracle-backed worker (`src/worker/index.ts`) with atomic `FOR UPDATE SKIP LOCKED` claims, lease heartbeats, fencing tokens, cancellation, and checkpointed retries.
+3. **Three Focused Agents + Deterministic Score:** Research, Match, and Report agents treat retrieved web pages as untrusted data (`<untrusted_evidence_json>`), verify verbatim matching quotes before confirming pages, and feed a deterministic server-side **Experimental Shadow Score** (`src/lib/score.ts`).
+4. **Exposure History & Remediation Center:** Compare completed scans over time (`/history`) and track hardening tasks with editable manual removal templates (`/remediation`).
+5. **Local-First Document Privacy Checker:** Inspect images and PDFs locally in-browser for EXIF markers and PII patterns before optional private encrypted storage and AI analysis (`/documents`).
+6. **Full Privacy Lifecycle:** Revocable sessions, consent withdrawal (which cancels/fences active jobs), minimized or full JSON/printable report exports, and permanent account deletion (`/settings`).
+
+---
 
 ## Stack
 
-- **Framework:** Next.js 16 (App Router) + TypeScript
-- **Auth / DB / Storage:** Supabase (cookie sessions, Postgres + RLS, private `documents` bucket)
-- **AI / Search:** Google AI (Gemini), DeepSeek, Groq, OpenAI-compatible fallbacks, Tavily
-- **Hosting:** Vercel
+- **Web/API:** Next.js 16 (App Router, `output: "standalone"`), TypeScript, Tailwind CSS v4, local `geist` fonts
+- **Worker:** Standalone Node.js worker (`dist-worker/worker/index.js`)
+- **Database:** Oracle Autonomous AI Transaction Processing (`node-oracledb` thin mode + mTLS wallet, least-privilege `RM_SHADOWID_APP`)
+- **Storage:** Private OCI Object Storage (or AES-256-GCM encrypted local volume fallback)
+- **AI / Search:** Google AI (Gemini), DeepSeek, Groq/OpenAI-compatible fallback chain with circuit breakers, Tavily + SSRF-guarded OSINT (GitHub, Wikipedia, HN, OpenAlex)
+- **Edge & Hosting:** Cloudflare Tunnel + WAF/Cache rules in front of isolated Docker containers on Oracle Cloud VPS (`127.0.0.1:3100`)
 
-## Getting started
+---
 
-```bash
-npm install
-cp .env.example .env.local   # then fill in your keys
-npm run dev                  # http://localhost:3000
-```
-
-Apply the database schema (reads `DATABASE_URL` from `.env.local`):
+## Local Development & Testing
 
 ```bash
-node scripts/apply-schema.mjs
+npm ci
+cp .env.example .env.local   # fill in Oracle & provider credentials
+npm test                     # Vitest unit, security, isolation & worker recovery tests
+npm run lint
+npx next typegen
+npx tsc --noEmit
+npm run build
+npm run build:worker
 ```
 
-### Environment variables
+Validate Oracle migrations (`--dry-run` default):
+```bash
+node scripts/migrate-oracle.mjs --dry-run
+```
 
-| Variable | Purpose |
-| --- | --- |
-| `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase client (public) |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only admin client — never expose |
-| `GOOGLE_AI_API_KEY` | Gemini (Research/Match/vision) |
-| `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL` | DeepSeek text fallback |
-| `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | OpenAI-compatible slot (pointed at Groq) + final text fallback |
-| `TAVILY_API_KEY` | Web search |
-| `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_APP_NAME` | App URL / name |
-| `DATABASE_URL` | Scripts only (schema apply) |
+See [DEPLOYMENT.md](DEPLOYMENT.md), [ROLLBACK.md](ROLLBACK.md), [SECURITY.md](SECURITY.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [TASKS.md](TASKS.md) for operations, security gates, and current status.
 
-## Deployment
-
-Deployed on Vercel and connected to this GitHub repository — pushes to `main` auto-deploy to production; other branches/PRs create preview deployments. `vercel.json` pins the Next.js framework. All secrets are set as Vercel production environment variables (never committed).
+---
 
 ## Disclaimer
 
-Experimental tool. Scans only run on identities you own or are authorized to submit. Document checks describe anomalies only — never whether a document is authentic or fraudulent.
+Experimental privacy review tool. Findings are evidence for human review, never confirmed accusations. Document checks describe observable consistency/metadata observations only — never whether a document is authentic or fraudulent.
