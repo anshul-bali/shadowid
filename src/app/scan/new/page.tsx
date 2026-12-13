@@ -3,18 +3,22 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Card, Spinner } from "@/components/ui";
-import { CONSENT_STATEMENT } from "@/lib/consent";
+import { AUTHORITY_LABELS, CONSENT_STATEMENT } from "@/lib/consent";
 
 export default function NewScanPage() {
   const router = useRouter();
+  const [authorityBasis, setAuthorityBasis] = useState<"self_identity" | "authorized_representative">("self_identity");
+  const [authorityAttested, setAuthorityAttested] = useState(false);
   const [consented, setConsented] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const canSubmit = consented && authorityAttested;
+
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!consented) {
-      setError("You must check the consent box before running a scan.");
+    if (!canSubmit) {
+      setError("You must confirm both authority and consent before submitting a scan.");
       return;
     }
     setLoading(true);
@@ -39,6 +43,8 @@ export default function NewScanPage() {
         handles,
         profile_links: profileLinks,
         context: String(form.get("context") ?? "").trim() || null,
+        authority_basis: authorityBasis,
+        authority_attestation: authorityAttested,
         consent_granted: consented,
         consent_statement: CONSENT_STATEMENT,
       }),
@@ -46,7 +52,7 @@ export default function NewScanPage() {
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.scan) {
-      setError(data.error ?? "Failed to create scan");
+      setError(data.error ?? "Failed to enqueue scan");
       setLoading(false);
       return;
     }
@@ -58,13 +64,50 @@ export default function NewScanPage() {
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-10">
-      <h1 className="text-2xl font-bold">New scan</h1>
+      <h1 className="text-2xl font-bold">New privacy scan</h1>
       <p className="mt-1 text-sm text-muted">
-        Enter your own details (or details you are authorized to submit). ShadowID searches only public
-        web sources and saves every result as evidence.
+        ShadowID runs authorized, single-subject exposure reviews using public sources only. Bulk searches,
+        covert tracking, or unconsented third-party profiling are prohibited.
       </p>
 
-      <Card className="mt-6 border-accent/30 bg-accent/5">
+      <Card className="mt-6 border-accent/30 bg-accent/5 flex flex-col gap-3">
+        <div className="text-sm">
+          <p className="font-semibold text-foreground">1. Authority &amp; scope</p>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {(["self_identity", "authorized_representative"] as const).map((key) => (
+              <label
+                key={key}
+                className={
+                  "flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs " +
+                  (authorityBasis === key ? "border-accent bg-accent/15 text-foreground" : "border-border bg-background text-muted")
+                }
+              >
+                <input
+                  type="radio"
+                  name="authority_basis"
+                  checked={authorityBasis === key}
+                  onChange={() => setAuthorityBasis(key)}
+                  className="accent-violet-500"
+                />
+                {AUTHORITY_LABELS[key]}
+              </label>
+            ))}
+          </div>
+        </div>
+
+        <label className="flex cursor-pointer items-start gap-3">
+          <input
+            type="checkbox"
+            checked={authorityAttested}
+            onChange={(e) => setAuthorityAttested(e.target.checked)}
+            className="mt-1 size-4 accent-violet-500"
+          />
+          <span className="text-sm text-muted">
+            <span className="font-semibold text-foreground">Authority attestation (required).</span> I attest
+            that I am reviewing my own public identity or hold documented authorization from the subject.
+          </span>
+        </label>
+
         <label className="flex cursor-pointer items-start gap-3">
           <input
             type="checkbox"
@@ -88,29 +131,29 @@ export default function NewScanPage() {
               required
               minLength={2}
               maxLength={120}
-              disabled={!consented}
+              disabled={!canSubmit}
               className={inputCls}
               placeholder="e.g. Alex Morgan"
             />
           </label>
           <label className="flex flex-col gap-1.5 text-sm">
-            Handles / usernames <span className="text-muted">(one per line, optional)</span>
+            Handles / usernames <span className="text-muted">(one per line, max 10)</span>
             <textarea
               name="handles"
               rows={3}
-              disabled={!consented}
+              disabled={!canSubmit}
               className={inputCls}
               placeholder={"alexm\ngithub.com/alexm"}
             />
           </label>
           <label className="flex flex-col gap-1.5 text-sm">
-            Profile links <span className="text-muted">(one URL per line, optional)</span>
+            HTTPS profile links <span className="text-muted">(allowlisted public sources, one URL per line)</span>
             <textarea
               name="profile_links"
               rows={3}
-              disabled={!consented}
+              disabled={!canSubmit}
               className={inputCls}
-              placeholder={"https://linkedin.com/in/alexmorgan\nhttps://x.com/alexm"}
+              placeholder={"https://github.com/alexm\nhttps://en.wikipedia.org/wiki/Example"}
             />
           </label>
           <label className="flex flex-col gap-1.5 text-sm">
@@ -118,7 +161,7 @@ export default function NewScanPage() {
             <input
               name="context"
               maxLength={1000}
-              disabled={!consented}
+              disabled={!canSubmit}
               className={inputCls}
               placeholder="e.g. software engineer based in Berlin"
             />
@@ -130,10 +173,12 @@ export default function NewScanPage() {
             </p>
           ) : null}
 
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-xs text-muted">Expected run time: about 1–2 minutes.</p>
-            <Button type="submit" disabled={loading || !consented}>
-              {loading ? <Spinner /> : null} Run scan
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-muted">
+              Runs in the persistent background worker — safe to close tab after queuing.
+            </p>
+            <Button type="submit" disabled={loading || !canSubmit}>
+              {loading ? <Spinner /> : null} Enqueue scan
             </Button>
           </div>
         </form>

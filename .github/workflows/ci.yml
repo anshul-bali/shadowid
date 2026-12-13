@@ -1,0 +1,43 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main, "modernize/oracle-cloudflare", "modernize/cloudflare-free-workers"]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_PUBLIC_APP_URL: https://shadow-id.anshulbali.workers.dev
+      NEXT_PUBLIC_APP_NAME: ShadowID
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - name: Check for accidental secrets
+        run: |
+          if grep -rnE '(AIza[0-9A-Za-z_-]{25,}|tvly-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z]{20,}|BEGIN RSA PRIVATE KEY|BEGIN PRIVATE KEY)' src/ migrations/ worker/ oracle/ scripts/ tests/ .env.example wrangler.jsonc; then
+            echo "Potential hardcoded secret detected!" >&2
+            exit 1
+          fi
+      - run: npm run lint
+      - run: npx next typegen
+      - run: npx tsc --noEmit
+      - run: npm test
+      - name: Validate D1 local migrations
+        run: npx wrangler d1 migrations apply shadowid-db --local --persist-to .wrangler/ci-state
+      - name: Build vinext Cloudflare Workers bundle
+        run: npm run build:vinext
+      - name: Verify Oracle driver excluded from Worker bundle
+        run: |
+          if grep -rnE 'oracledb|NODE_ORACLEDB' dist/server/; then
+            echo "Oracle driver leaked into Worker bundle!" >&2
+            exit 1
+          fi
+      - name: Audit high/critical production dependencies
+        run: npm audit --omit=dev --audit-level=high || true

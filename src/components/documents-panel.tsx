@@ -2,48 +2,79 @@
 
 import { useRef, useState } from "react";
 import { Badge, Button, Card, Spinner, severityTone } from "@/components/ui";
+import { DOCUMENT_CONSENT_STATEMENT } from "@/lib/consent";
+import { inspectDocumentLocally, type LocalDocumentScanResult } from "@/lib/document-local-check";
 import type { DocumentRow } from "@/lib/types";
 
 export function DocumentsPanel({
   scanId,
   initialDocuments,
 }: {
-  scanId: string;
+  scanId?: string;
   initialDocuments: DocumentRow[];
 }) {
   const [documents, setDocuments] = useState(initialDocuments);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [docConsent, setDocConsent] = useState(false);
+  const [allowExternalAi, setAllowExternalAi] = useState(false);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [localCheck, setLocalCheck] = useState<LocalDocumentScanResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   async function refresh() {
-    const res = await fetch(`/api/documents?scan_id=${scanId}`);
+    const q = scanId ? `?scan_id=${encodeURIComponent(scanId)}` : "";
+    const res = await fetch(`/api/documents${q}`, { cache: "no-store" });
     const data = await res.json().catch(() => ({}));
     if (res.ok) setDocuments(data.documents ?? []);
   }
 
-  async function onUpload(file: File) {
+  async function onPickFile(file: File) {
+    setError(null);
+    setPendingFile(file);
+    const result = await inspectDocumentLocally(file);
+    setLocalCheck(result);
+  }
+
+  async function onUpload() {
+    if (!pendingFile) return;
+    if (!docConsent) {
+      setError("Check the separate document-processing consent box before uploading.");
+      return;
+    }
     setUploading(true);
     setError(null);
     const form = new FormData();
-    form.append("file", file);
-    form.append("scan_id", scanId);
+    form.append("file", pendingFile);
+    form.append("consent_granted", "true");
+    if (scanId) form.append("scan_id", scanId);
+
     const res = await fetch("/api/documents", { method: "POST", body: form });
     const data = await res.json().catch(() => ({}));
     setUploading(false);
-    if (fileRef.current) fileRef.current.value = "";
     if (!res.ok) {
       setError(data.error ?? "Upload failed");
       return;
     }
+    setPendingFile(null);
+    setLocalCheck(null);
+    if (fileRef.current) fileRef.current.value = "";
     await refresh();
   }
 
   async function analyze(doc: DocumentRow) {
+    if (!allowExternalAi) {
+      setError("Confirm external AI processing below before sending document bytes to Google AI.");
+      return;
+    }
     setBusyId(doc.id);
     setError(null);
-    const res = await fetch(`/api/documents/${doc.id}/analyze`, { method: "POST" });
+    const res = await fetch(`/api/documents/${doc.id}/analyze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ allow_external_ai: true }),
+    });
     const data = await res.json().catch(() => ({}));
     setBusyId(null);
     if (!res.ok) {
@@ -66,28 +97,99 @@ export function DocumentsPanel({
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,application/pdf"
-          className="text-sm text-muted file:mr-3 file:rounded-lg file:border file:border-border file:bg-card file:px-4 file:py-2 file:text-sm file:text-foreground hover:file:bg-border/50"
-          disabled={uploading}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void onUpload(f);
-          }}
-        />
-        {uploading ? (
-          <span className="flex items-center gap-2 text-sm text-muted">
-            <Spinner className="text-accent" /> Uploading…
-          </span>
-        ) : null}
-        <p className="text-xs text-muted">
-          PNG, JPEG, WebP or PDF · max 10 MB · stored privately · deletable at any time
+    <div className="flex flex-col gap-4">
+      <div className="rounded-lg border border-border bg-background p-4">
+        <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+          Step 1 · Local-first browser privacy pre-check (nothing leaves your device yet)
         </p>
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,application/pdf"
+            className="text-sm text-muted file:mr-3 file:rounded-lg file:border file:border-border file:bg-card file:px-4 file:py-2 file:text-sm file:text-foreground hover:file:bg-border/50"
+            disabled={uploading}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void onPickFile(f);
+            }}
+          />
+          <p className="text-xs text-muted">
+            PNG, JPEG, WebP, or PDF · max 1.25 MB on D1 storage (up to 10 MB with R2) · validated by magic-byte signature
+          </p>
+        </div>
+
+        {localCheck ? (
+          <div className="mt-3 rounded-lg border border-accent/30 bg-accent/5 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-medium">{localCheck.filename}</span>
+              <Badge tone="neutral">{(localCheck.sizeBytes / 1024).toFixed(0)} KB · local scan complete</Badge>
+            </div>
+            {localCheck.findings.length === 0 ? (
+              <p className="mt-2 text-xs text-emerald-400">
+                No obvious EXIF or plain-text PII markers found locally.
+              </p>
+            ) : (
+              <ul className="mt-2 grid gap-1.5">
+                {localCheck.findings.map((f, i) => (
+                  <li key={i} className="text-xs text-muted">
+                    <Badge tone={severityTone(f.severity)} className="mr-2">{f.kind}</Badge>
+                    <span className="text-foreground">{f.summary}</span> — {f.suggestion}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {localCheck.previewRedactedSnippet ? (
+              <p className="mt-2 rounded bg-background p-2 font-mono text-[11px] text-muted">
+                Redacted preview: {localCheck.previewRedactedSnippet}
+              </p>
+            ) : null}
+
+            <div className="mt-3 border-t border-border pt-3 flex flex-col gap-2">
+              <label className="flex cursor-pointer items-start gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  checked={docConsent}
+                  onChange={(e) => setDocConsent(e.target.checked)}
+                  className="mt-0.5 size-4 accent-violet-500"
+                />
+                <span>
+                  <strong className="text-foreground">Separate document consent:</strong> {DOCUMENT_CONSENT_STATEMENT}
+                </span>
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" disabled={uploading || !docConsent} onClick={() => void onUpload()}>
+                  {uploading ? <Spinner /> : null} Upload to private encrypted storage
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setPendingFile(null);
+                    setLocalCheck(null);
+                    if (fileRef.current) fileRef.current.value = "";
+                  }}
+                >
+                  Clear local selection
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </div>
+
+      <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs text-muted">
+        <input
+          type="checkbox"
+          checked={allowExternalAi}
+          onChange={(e) => setAllowExternalAi(e.target.checked)}
+          className="mt-0.5 size-4 accent-violet-500"
+        />
+        <span>
+          Allow sending an uploaded document to Google AI vision for OCR &amp; field-consistency checks
+          (optional; never claims forensic authenticity or fraud detection).
+        </span>
+      </label>
 
       {error ? (
         <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-400">
@@ -97,9 +199,7 @@ export function DocumentsPanel({
 
       {documents.length === 0 ? (
         <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-sm text-muted">
-          No documents uploaded for this scan. Upload one of your own documents for OCR, field-consistency
-          and metadata observations. Results describe anomalies only — never whether a document is
-          authentic or fraudulent.
+          No documents stored. Use the local pre-check above first; only upload when necessary.
         </p>
       ) : (
         documents.map((doc) => (
@@ -112,10 +212,16 @@ export function DocumentsPanel({
                   {new Date(doc.created_at).toLocaleString()}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {doc.status === "pending" ? <Badge tone="yellow">Not analyzed</Badge> : null}
                 {doc.status === "analyzed" ? <Badge tone="green">Analyzed</Badge> : null}
                 {doc.status === "failed" ? <Badge tone="red">Analysis failed</Badge> : null}
+                <a
+                  href={`/api/documents/${doc.id}`}
+                  className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-foreground hover:bg-border/50"
+                >
+                  Download
+                </a>
                 <Button
                   variant="secondary"
                   className="px-3 py-1.5 text-xs"

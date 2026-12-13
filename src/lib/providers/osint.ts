@@ -1,7 +1,5 @@
-// Key-free public-source OSINT collectors. Every lookup is best-effort: a source
-// that errors or rate-limits contributes nothing rather than failing the scan.
-// All outbound fetches go through safeFetch, which blocks private/loopback hosts
-// and non-standard ports so user-submitted profile links cannot be used for SSRF.
+import dns from "node:dns/promises";
+import net from "node:net";
 
 export interface OsintHit {
   url: string;
@@ -11,46 +9,119 @@ export interface OsintHit {
   query: string;
 }
 
-const UA = "ShadowID-OSINT/1.0 (+consent-based identity exposure review)";
+const UA = "ShadowID-OSINT/2.0 (+consent-based identity exposure review)";
 const TIMEOUT_MS = 12_000;
 const MAX_REDIRECTS = 5;
+const MAX_HTML_BYTES = 300_000;
+const MAX_JSON_BYTES = 512_000;
 
-function isPrivateHostname(host: string): boolean {
-  const h = host.toLowerCase().replace(/\.$/, "");
-  if (!h) return true;
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
-  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (v4) {
-    const a = +v4[1];
-    const b = +v4[2];
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169) return true; // 169.254 link-local and friends
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    return false;
-  }
-  if (h.includes(":")) {
-    if (h === "::1" || h === "::") return true;
-    if (/^f[cd]/.test(h)) return true; // fc00::/7 unique-local
-    if (/^fe[89ab]/.test(h)) return true; // fe80::/10 link-local
-    return false;
-  }
-  return false;
+export const ALLOWED_SOURCE_HOSTS = new Set([
+  "github.com",
+  "api.github.com",
+  "news.ycombinator.com",
+  "hn.algolia.com",
+  "en.wikipedia.org",
+  "api.openalex.org",
+  "openalex.org",
+]);
+
+function ipv4ToNum(ip: string): number {
+  return ip.split(".").reduce((acc, oct) => (acc << 8) + Number(oct), 0) >>> 0;
 }
 
-async function safeFetch(url: string, headers: Record<string, string> = {}): Promise<Response | null> {
+function inCidr4(ip: string, base: string, bits: number): boolean {
+  const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+  return (ipv4ToNum(ip) & mask) === (ipv4ToNum(base) & mask);
+}
+
+export function isDisallowedIp(ip: string): boolean {
+  const clean = ip.split("%")[0].toLowerCase();
+  if (net.isIPv4(clean)) {
+    return (
+      inCidr4(clean, "0.0.0.0", 8) ||
+      inCidr4(clean, "10.0.0.0", 8) ||
+      inCidr4(clean, "100.64.0.0", 10) ||
+      inCidr4(clean, "127.0.0.0", 8) ||
+      inCidr4(clean, "169.254.0.0", 16) ||
+      inCidr4(clean, "172.16.0.0", 12) ||
+      inCidr4(clean, "192.0.0.0", 24) ||
+      inCidr4(clean, "192.0.2.0", 24) ||
+      inCidr4(clean, "192.168.0.0", 16) ||
+      inCidr4(clean, "198.18.0.0", 15) ||
+      inCidr4(clean, "198.51.100.0", 24) ||
+      inCidr4(clean, "203.0.113.0", 24) ||
+      inCidr4(clean, "224.0.0.0", 4) ||
+      inCidr4(clean, "240.0.0.0", 4)
+    );
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === "::" || clean === "::1") return true;
+    if (clean.startsWith("fc") || clean.startsWith("fd")) return true;
+    if (clean.startsWith("fe8") || clean.startsWith("fe9") || clean.startsWith("fea") || clean.startsWith("feb")) {
+      return true;
+    }
+    if (clean.startsWith("ff")) return true;
+    if (clean.startsWith("::ffff:")) {
+      const mapped = clean.slice("::ffff:".length);
+      if (net.isIPv4(mapped)) return isDisallowedIp(mapped);
+    }
+    return false;
+  }
+  return true;
+}
+
+export async function validateSafePublicHttpsUrl(rawUrl: string): Promise<URL | null> {
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || u.username || u.password) return null;
+  if (u.port && u.port !== "443") return null;
+  const host = u.hostname.toLowerCase();
+  if (!ALLOWED_SOURCE_HOSTS.has(host)) return null;
+  if (net.isIP(host)) return null;
+
+  try {
+    const records = await dns.lookup(host, { all: true, verbatim: true });
+    if (records.length === 0) return null;
+    for (const r of records) {
+      if (isDisallowedIp(r.address)) return null;
+    }
+  } catch {
+    return null;
+  }
+  return u;
+}
+
+async function readBoundedText(res: Response, maxBytes: number): Promise<string | null> {
+  if (!res.body) return null;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  try {
+    while (bytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value.subarray(0, maxBytes - bytes);
+      bytes += chunk.byteLength;
+      text += decoder.decode(chunk, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export async function safeFetch(url: string, headers: Record<string, string> = {}): Promise<Response | null> {
   let current = url;
   for (let hop = 0; hop < MAX_REDIRECTS; hop++) {
-    let u: URL;
-    try {
-      u = new URL(current);
-    } catch {
-      return null;
-    }
-    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-    if (isPrivateHostname(u.hostname)) return null;
-    if (u.port && u.port !== "80" && u.port !== "443") return null;
+    const u = await validateSafePublicHttpsUrl(current);
+    if (!u) return null;
     const res = await fetch(u.toString(), {
       redirect: "manual",
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -58,6 +129,7 @@ async function safeFetch(url: string, headers: Record<string, string> = {}): Pro
     });
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location");
+      await res.body?.cancel();
       if (!loc) return null;
       current = new URL(loc, u).toString();
       continue;
@@ -100,12 +172,17 @@ function metaContent(html: string, attr: string, value: string): string | null {
   return null;
 }
 
-// Retrieve a user-submitted profile page and summarise it as evidence.
 export async function fetchProfileHit(url: string): Promise<OsintHit | null> {
   try {
     const res = await safeFetch(url);
     if (!res || !res.ok) return null;
-    const html = (await res.text()).slice(0, 300_000);
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("text/html")) {
+      await res.body?.cancel();
+      return null;
+    }
+    const html = await readBoundedText(res, MAX_HTML_BYTES);
+    if (!html) return null;
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const title = stripTags(titleMatch?.[1] ?? "").slice(0, 200) || url;
     const description =
@@ -119,6 +196,16 @@ export async function fetchProfileHit(url: string): Promise<OsintHit | null> {
   }
 }
 
+async function readBoundedJson<T>(res: Response): Promise<T | null> {
+  const txt = await readBoundedText(res, MAX_JSON_BYTES);
+  if (!txt) return null;
+  try {
+    return JSON.parse(txt) as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function githubUserHit(handle: string): Promise<OsintHit | null> {
   const clean = handle.replace(/^@/, "").trim();
   if (!clean || !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37})$/.test(clean)) return null;
@@ -127,7 +214,8 @@ export async function githubUserHit(handle: string): Promise<OsintHit | null> {
       accept: "application/vnd.github+json",
     });
     if (!res || !res.ok) return null;
-    const d = (await res.json()) as Record<string, unknown>;
+    const d = await readBoundedJson<Record<string, unknown>>(res);
+    if (!d) return null;
     const parts = [
       d.name ? `name: ${d.name}` : null,
       d.bio ? `bio: ${d.bio}` : null,
@@ -156,7 +244,8 @@ export async function hackerNewsHits(name: string): Promise<OsintHit[]> {
       `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(name)}&hitsPerPage=3&tags=story`
     );
     if (!res || !res.ok) return [];
-    const d = (await res.json()) as { hits?: Record<string, unknown>[] };
+    const d = await readBoundedJson<{ hits?: Record<string, unknown>[] }>(res);
+    if (!d) return [];
     return (d.hits ?? []).flatMap((h) => {
       const objectID = String(h.objectID ?? "");
       const url = String(h.url ?? "") || (objectID ? `https://news.ycombinator.com/item?id=${objectID}` : "");
@@ -183,7 +272,8 @@ export async function wikipediaHits(name: string): Promise<OsintHit[]> {
       `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=3&srsearch=${encodeURIComponent(name)}`
     );
     if (!res || !res.ok) return [];
-    const d = (await res.json()) as { query?: { search?: { title: string; snippet: string; pageid: number }[] } };
+    const d = await readBoundedJson<{ query?: { search?: { title: string; snippet: string; pageid: number }[] } }>(res);
+    if (!d) return [];
     return (d.query?.search ?? []).map((s) => ({
       url: `https://en.wikipedia.org/?curid=${s.pageid}`,
       title: s.title.slice(0, 200),
@@ -202,7 +292,7 @@ export async function openAlexHits(name: string): Promise<OsintHit[]> {
       `https://api.openalex.org/authors?search=${encodeURIComponent(name)}&per-page=3`
     );
     if (!res || !res.ok) return [];
-    const d = (await res.json()) as {
+    const d = await readBoundedJson<{
       results?: {
         display_name?: string;
         works_count?: number;
@@ -211,7 +301,8 @@ export async function openAlexHits(name: string): Promise<OsintHit[]> {
         id?: string;
         last_known_institutions?: { display_name?: string }[];
       }[];
-    };
+    }>(res);
+    if (!d) return [];
     return (d.results ?? []).flatMap((a) => {
       const url = a.orcid || a.id;
       if (!url || !a.display_name) return [];
@@ -234,21 +325,36 @@ export async function openAlexHits(name: string): Promise<OsintHit[]> {
   }
 }
 
-// Run all auxiliary lookups concurrently; each is independent and best-effort.
-// Returns the hits plus a per-source retrieval log so the pipeline can record
-// which sources were searched and whether each returned results, was empty, or
-// failed — "no result" is logged, never silently dropped.
 export interface OsintLogEntry {
   source: string;
   query: string;
   result_count: number;
   outcome: "ok" | "empty" | "failed";
+  duration_ms: number;
   detail?: string;
 }
 
 export interface AuxOsintResult {
   hits: OsintHit[];
   log: OsintLogEntry[];
+}
+
+export async function runWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const idx = next++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(lanes);
+  return results;
 }
 
 export async function collectAuxOsint(name: string, handles: string[]): Promise<AuxOsintResult> {
@@ -263,24 +369,33 @@ export async function collectAuxOsint(name: string, handles: string[]): Promise<
     })),
   ];
 
-  const settled = await Promise.allSettled(sources.map((s) => s.run()));
   const hits: OsintHit[] = [];
   const log: OsintLogEntry[] = [];
-  settled.forEach((s, i) => {
-    const src = sources[i];
-    if (s.status !== "fulfilled") {
-      log.push({ source: src.source, query: src.query, result_count: 0, outcome: "failed", detail: String(s.reason).slice(0, 200) });
-      return;
+
+  await runWithConcurrency(sources, 3, async (src) => {
+    const t0 = performance.now();
+    try {
+      const value = await src.run();
+      const found = Array.isArray(value) ? value : value ? [value] : [];
+      hits.push(...found);
+      log.push({
+        source: src.source,
+        query: src.query,
+        result_count: found.length,
+        outcome: found.length > 0 ? "ok" : "empty",
+        duration_ms: Math.round(performance.now() - t0),
+      });
+    } catch (err) {
+      log.push({
+        source: src.source,
+        query: src.query,
+        result_count: 0,
+        outcome: "failed",
+        duration_ms: Math.round(performance.now() - t0),
+        detail: String(err).slice(0, 200),
+      });
     }
-    const value = s.value;
-    const found = Array.isArray(value) ? value : value ? [value] : [];
-    hits.push(...found);
-    log.push({
-      source: src.source,
-      query: src.query,
-      result_count: found.length,
-      outcome: found.length > 0 ? "ok" : "empty",
-    });
   });
+
   return { hits, log };
 }

@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist-worker",
+    "rootDir": "src",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "target": "ES2022",
+    "incremental": false
+  },
+  "include": [
+    "src/worker/index.ts",
+    "src/types/**/*.d.ts"
+  ],
+  "exclude": ["node_modules", "tests", ".next"]
+}
