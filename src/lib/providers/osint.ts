@@ -1,7 +1,6 @@
 // Key-free public-source OSINT collectors. Every lookup is best-effort: a source
 // that errors or rate-limits contributes nothing rather than failing the scan.
-// All outbound fetches go through safeFetch, which blocks private/loopback hosts
-// and non-standard ports so user-submitted profile links cannot be used for SSRF.
+// Outbound fetches use an exact HTTPS hostname allowlist, including redirects.
 
 export interface OsintHit {
   url: string;
@@ -15,29 +14,18 @@ const UA = "ShadowID-OSINT/1.0 (+consent-based identity exposure review)";
 const TIMEOUT_MS = 12_000;
 const MAX_REDIRECTS = 5;
 
-function isPrivateHostname(host: string): boolean {
-  const h = host.toLowerCase().replace(/\.$/, "");
-  if (!h) return true;
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
-  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (v4) {
-    const a = +v4[1];
-    const b = +v4[2];
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169) return true; // 169.254 link-local and friends
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    return false;
-  }
-  if (h.includes(":")) {
-    if (h === "::1" || h === "::") return true;
-    if (/^f[cd]/.test(h)) return true; // fc00::/7 unique-local
-    if (/^fe[89ab]/.test(h)) return true; // fe80::/10 link-local
-    return false;
-  }
-  return false;
-}
+// Restrict network retrieval to exact, known public-source hosts. Arbitrary
+// user-controlled DNS names must not be fetched from the application network.
+// Recheck the allowlist after every redirect.
+const ALLOWED_SOURCE_HOSTS = new Set([
+  "github.com",
+  "api.github.com",
+  "news.ycombinator.com",
+  "hn.algolia.com",
+  "en.wikipedia.org",
+  "api.openalex.org",
+  "openalex.org",
+]);
 
 async function safeFetch(url: string, headers: Record<string, string> = {}): Promise<Response | null> {
   let current = url;
@@ -48,9 +36,8 @@ async function safeFetch(url: string, headers: Record<string, string> = {}): Pro
     } catch {
       return null;
     }
-    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-    if (isPrivateHostname(u.hostname)) return null;
-    if (u.port && u.port !== "80" && u.port !== "443") return null;
+    if (u.protocol !== "https:" || u.username || u.password) return null;
+    if (!ALLOWED_SOURCE_HOSTS.has(u.hostname) || (u.port && u.port !== "443")) return null;
     const res = await fetch(u.toString(), {
       redirect: "manual",
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -58,6 +45,7 @@ async function safeFetch(url: string, headers: Record<string, string> = {}): Pro
     });
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location");
+      await res.body?.cancel();
       if (!loc) return null;
       current = new URL(loc, u).toString();
       continue;
@@ -105,7 +93,28 @@ export async function fetchProfileHit(url: string): Promise<OsintHit | null> {
   try {
     const res = await safeFetch(url);
     if (!res || !res.ok) return null;
-    const html = (await res.text()).slice(0, 300_000);
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!contentType.toLowerCase().includes("text/html") || !res.body) {
+      await res.body?.cancel();
+      return null;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let html = "";
+    let bytes = 0;
+    try {
+      while (bytes < 300_000) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = value.subarray(0, 300_000 - bytes);
+        bytes += chunk.byteLength;
+        html += decoder.decode(chunk, { stream: true });
+      }
+      html += decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const title = stripTags(titleMatch?.[1] ?? "").slice(0, 200) || url;
     const description =
