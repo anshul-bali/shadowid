@@ -29,10 +29,12 @@
 
 ```bash
 # On oracle-vps in /opt/shadowid-staging
-docker compose -p shadowid-staging up -d --build
-docker compose -p shadowid-staging ps
+cp .env.example .env.staging   # configure real staging values; never commit this file
+chmod 600 .env.staging
+docker compose --env-file .env.staging -p shadowid-staging up -d --build
+docker compose --env-file .env.staging -p shadowid-staging ps
 curl --fail http://127.0.0.1:3100/api/health
-curl -i http://127.0.0.1:3100/api/ready
+curl -i http://127.0.0.1:3100/api/ready  # must return 200 before public ingress
 ```
 
 Check container memory usage against the 956 MiB VPS budget:
@@ -50,7 +52,7 @@ A stable public hostname requires a domain/zone active in the same Cloudflare ac
 2. In Cloudflare Dashboard, open **Networks → Tunnels → Create tunnel**. Choose the Docker connector and create a remotely-managed tunnel named `shadowid-shadowid` (or another unique name).
 3. Under **Published application routes**, create the hostname you want (for example, `shadowid.example.com`) and set the service URL to **`http://shadowid-web:3000`**. This hostname resolves inside the private `net_shadowid` Docker network. Do not route to the public VPS IP or expose port 3100.
 4. Copy the tunnel token once. On `oracle-vps`, add it to `.env.staging` as `CLOUDFLARE_TUNNEL_TOKEN=<token>`. Keep this file outside Git, set `chmod 600 .env.staging`, and never paste the token into a GitHub issue, commit, or chat.
-5. Confirm Oracle migrations have been applied and the local readiness endpoint returns **HTTP 200**. The web container health check now uses `/api/ready`; the Cloudflare service is gated on that health check.
+5. Confirm Oracle migrations have been applied and the local readiness endpoint returns **HTTP 200**. The web container health check now uses `/api/ready`; the Cloudflare service is gated on that health check. A `503` means do not expose the app yet: fix database migrations/credentials or storage readiness first.
 6. Run the readiness-gated deployment script:
    ```bash
    bash scripts/deploy-cloudflare.sh .env.staging
