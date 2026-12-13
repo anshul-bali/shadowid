@@ -3,7 +3,7 @@
 **Audit Date:** 2026-12-13  
 **Source Branch:** `modernize/oracle-cloudflare` (`f9c43e4`)  
 **Target Branch:** `modernize/cloudflare-free-workers`  
-**Target Public URL:** `https://shadow-id.anshul820319.workers.dev` (Cloudflare Workers Free, no custom domain)
+**Target Public URL:** `https://shadow-id.anshulbali.workers.dev` (Cloudflare Workers Free, no custom domain)
 
 ---
 
@@ -11,7 +11,7 @@
 
 | Resource | Verified Status (`wrangler` + Official Docs) | Verified Free-Plan Limits |
 | :--- | :--- | :--- |
-| **Account & `workers.dev`** | Authenticated via Wrangler (account identifier redacted from public documentation). Subdomain: `anshul820319.workers.dev`. | **100,000 req/day**, **10 ms CPU time / invocation** (I/O `fetch()` wait excluded), **128 MB RAM**, **50 subrequests / invocation**, **64 MiB uncompressed Worker size**. |
+| **Account & `workers.dev`** | Authenticated via Wrangler (account identifier redacted from public documentation). Subdomain: `anshulbali.workers.dev`. | **100,000 req/day**, **10 ms CPU time / invocation** (I/O `fetch()` wait excluded), **128 MB RAM**, **50 subrequests / invocation**, **64 MiB uncompressed Worker size**. |
 | **Cloudflare D1** | Available (`wrangler d1 list` succeeded, `0` DBs currently). | **10 DBs**, **5 GB** total storage (**500 MB/DB**), **5M rows read/day**, **100k rows written/day**, **50 queries/invocation**, **2 MB max row/BLOB**, **7-day Time Travel**. |
 | **Cloudflare Queues** | Available on Free (`wrangler queues list` succeeded). | **10,000 ops/day** (1 write + 1 read + 1 ack = ~3 ops/message), **24h fixed retention**, **128 KB max message**. |
 | **Cloudflare R2** | **Not enabled** (`wrangler r2 bucket list` returned `[code: 10042] Please enable R2 through the Cloudflare Dashboard`). | Free tier (10 GB/mo, 1M Class A, 10M Class B, $0 egress) requires manual dashboard activation; must not require billing onboarding. |
@@ -62,7 +62,7 @@
 Public Visitors (HTTPS)
         │
         ▼
-https://shadow-id.anshul820319.workers.dev
+https://shadow-id.anshulbali.workers.dev
   Cloudflare Workers Free (vinext + custom worker/index.ts)
         ├── fetch() ──▶ vinext App Router (SSR / API routes / static ASSETS)
         │                 ├── Web Crypto PBKDF2-SHA256 auth + HttpOnly sessions
@@ -102,7 +102,7 @@ https://shadow-id.anshul820319.workers.dev
 | **Cloudflare D1 (`shadowid-db`)** | Provisioned (Free WEUR) | ID `b22a58cf-1f1c-47c1-9bb4-685729057324`; migrations `0001_initial.sql` & `0002_auth_jobs_remediation.sql` applied remotely. |
 | **Cloudflare Queues** | Provisioned (Free) | `shadowid-scans` (producer + consumer, `max_batch_size: 1`, `max_retries: 3`) and `shadowid-scans-dlq`. |
 | **Worker Secrets** | Set via `wrangler secret put` | `DOCUMENT_ENCRYPTION_KEY` generated cleanly via CSPRNG and stored outside Git/config. |
-| **Deployed Worker (`shadowid`)** | Live | `https://shadow-id.anshul820319.workers.dev` (Version `941747de-1679-486f-858f-a105131135b9`, `1614.97 KiB` / `458.57 KiB` gzip). |
+| **Deployed Worker (`shadowid`)** | Live | `https://shadow-id.anshulbali.workers.dev` (Version `941747de-1679-486f-858f-a105131135b9`, `1614.97 KiB` / `458.57 KiB` gzip). |
 | **Live E2E HTTP Checks** | PASS | `/api/health` (`200`), `/api/ready` (`200`, `database.backend="d1"`, `storage.backend="d1-encrypted-blobs"`, `queue.configured=true`), `/` (`200`), `/demo` (`200`), `/dashboard` (`307`), `/api/scans` (`401` + `Cache-Control: private, no-store`), `/api/auth/sign-up` (`201`, `email_verified: false`), unverified `/api/auth/sign-in` (`403 EMAIL_UNVERIFIED`). |
 
 > Legacy Oracle VPS staging (`129.225.103.133`), Draft PR #1, `modernize/oracle-cloudflare`, `main`, and legacy Vercel (`https://shadowid-xi.vercel.app`) were left completely untouched.

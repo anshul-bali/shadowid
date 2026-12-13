@@ -2,7 +2,7 @@
 
 ## [2.0.0-cf-free] — 2026-12-13 (`modernize/cloudflare-free-workers`)
 
-### Added & Adapted for Cloudflare Workers Free (`https://shadow-id.anshul820319.workers.dev`)
+### Added & Adapted for Cloudflare Workers Free (`https://shadow-id.anshulbali.workers.dev`)
 - **Cloudflare Workers + `vinext` Runtime (`vite.config.ts`, `wrangler.jsonc`, `worker/index.ts`, `src/lib/cf-env.ts`):**
   - Migrated Next.js 16 runtime build to `vinext` (`@cloudflare/vite-plugin`), producing a 1.6 MiB Worker bundle (`458.57 KiB` gzip) with zero `oracledb` or `openai` runtime dependencies.
   - Added unified `worker/index.ts` entrypoint routing `fetch()` to `vinext/server/fetch-handler` and `queue()` to stage-chunked scan execution inside `AsyncLocalStorage` env context.

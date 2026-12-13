@@ -23,7 +23,7 @@
     ]
   },
   "vars": {
-    "NEXT_PUBLIC_APP_URL": "https://shadow-id.anshul820319.workers.dev",
+    "NEXT_PUBLIC_APP_URL": "https://shadow-id.anshulbali.workers.dev",
     "SHADOWID_RUNTIME": "cloudflare-free"
   },
   "d1_databases": [

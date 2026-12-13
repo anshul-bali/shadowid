@@ -1,7 +1,7 @@
 # ShadowID 2.0 — Cloudflare Workers Free Deployment Guide
 
 ## 1. Free-Tier Architecture Summary
-- **Public URL:** `https://shadow-id.anshul820319.workers.dev` (Worker `shadow-id`, built with `vinext` + `@cloudflare/vite-plugin`, custom Worker entry `worker/index.ts`).
+- **Public URL:** `https://shadow-id.anshulbali.workers.dev` (Worker `shadow-id`, built with `vinext` + `@cloudflare/vite-plugin`, custom Worker entry `worker/index.ts`).
 - **Database (`env.DB`):** Cloudflare D1 (`shadowid-db`, `b22a58cf-1f1c-47c1-9bb4-685729057324`, Free region WEUR), versioned SQLite migrations in `migrations/`.
 - **Background Scans (`env.SCAN_QUEUE`):** Cloudflare Queues Free (`shadowid-scans` + `shadowid-scans-dlq`, `max_batch_size: 1`, `max_retries: 3`). Each message runs one stage (`collecting` -> `researching` -> `matching` -> `reporting`) with D1 lease/consent fencing.
 - **Encrypted Storage:** Web Crypto AES-256-GCM to D1 `document_blobs` (up to `1.25 MB` plaintext per file without R2 billing onboarding; automatically uses `env.DOCUMENTS_BUCKET` up to `10 MB` if R2 is bound later).
@@ -44,9 +44,9 @@
 ---
 
 ## 3. Live Verification Checklist
-- `GET https://shadow-id.anshul820319.workers.dev/api/health` -> `200` (`{"status":"ok","runtime":"cloudflare-workers-free"}`)
-- `GET https://shadow-id.anshul820319.workers.dev/api/ready` -> `200` (D1 `database.ok: true`, storage `d1-encrypted-blobs`, `queue.configured: true`)
-- `GET https://shadow-id.anshul820319.workers.dev/` and `/demo` -> `200`
-- `GET https://shadow-id.anshul820319.workers.dev/dashboard` (unauth) -> `307` redirect to `/sign-in`
-- `GET https://shadow-id.anshul820319.workers.dev/api/scans` (unauth) -> `401` with `Cache-Control: private, no-store, max-age=0, must-revalidate`
+- `GET https://shadow-id.anshulbali.workers.dev/api/health` -> `200` (`{"status":"ok","runtime":"cloudflare-workers-free"}`)
+- `GET https://shadow-id.anshulbali.workers.dev/api/ready` -> `200` (D1 `database.ok: true`, storage `d1-encrypted-blobs`, `queue.configured: true`)
+- `GET https://shadow-id.anshulbali.workers.dev/` and `/demo` -> `200`
+- `GET https://shadow-id.anshulbali.workers.dev/dashboard` (unauth) -> `307` redirect to `/sign-in`
+- `GET https://shadow-id.anshulbali.workers.dev/api/scans` (unauth) -> `401` with `Cache-Control: private, no-store, max-age=0, must-revalidate`
 - Note: Legacy `oracle/` SQL, `compose.yaml`, and `oracle-vps` staging (`modernize/oracle-cloudflare`) remain untouched for reference.

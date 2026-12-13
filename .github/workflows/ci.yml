@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      NEXT_PUBLIC_APP_URL: https://shadow-id.anshul820319.workers.dev
+      NEXT_PUBLIC_APP_URL: https://shadow-id.anshulbali.workers.dev
       NEXT_PUBLIC_APP_NAME: ShadowID
     steps:
       - uses: actions/checkout@v4

@@ -4,7 +4,7 @@
 
 ```text
 Browser / Client
-   │ HTTPS (TLS 1.3 · anshul820319.workers.dev)
+   │ HTTPS (TLS 1.3 · anshulbali.workers.dev)
    │   ├── Static assets (_next/static/*) -> Cloudflare Workers Assets CDN
    │   ├── Public routes (/, /demo, /sign-in, /sign-up) -> SSR via vinext
    │   └── Private/API routes (/api/*, /dashboard, /scan/*, /reports/*,
