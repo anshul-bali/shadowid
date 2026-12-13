@@ -63,8 +63,30 @@ export async function POST(
     .maybeSingle();
   if (!scan) return NextResponse.json({ error: "Scan not found" }, { status: 404 });
 
-  const admin = createAdminClient();
-  const { runScanStage } = await import("@/lib/agents/pipeline");
-  const result = await runScanStage(admin, id);
-  return NextResponse.json(result);
+  // Check persisted consent as well as ownership before invoking privileged work.
+  const { data: consent, error: consentError } = await supabase
+    .from("consents")
+    .select("id")
+    .eq("scan_id", id)
+    .eq("user_id", user.id)
+    .eq("consent_type", "identity_scan")
+    .eq("granted", true)
+    .limit(1)
+    .maybeSingle();
+
+  if (consentError) {
+    return NextResponse.json({ error: "Unable to verify consent" }, { status: 503 });
+  }
+  if (!consent) {
+    return NextResponse.json({ error: "Recorded consent is required" }, { status: 403 });
+  }
+
+  try {
+    const admin = createAdminClient();
+    const { runScanStage } = await import("@/lib/agents/pipeline");
+    const result = await runScanStage(admin, id);
+    return NextResponse.json(result, { headers: { "Cache-Control": "private, no-store" } });
+  } catch {
+    return NextResponse.json({ error: "Scan service temporarily unavailable" }, { status: 503 });
+  }
 }
