@@ -21,15 +21,21 @@ export default function ScanProgressPage({ params }: { params: Promise<{ id: str
   const abortRef = useRef(false);
 
   const load = useCallback(async () => {
-    const res = await fetch(`/api/scans/${id}`);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setLoadError(data.error ?? "Failed to load scan");
+    try {
+      const res = await fetch(`/api/scans/${id}`, { cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.scan) {
+        setLoadError(data.error ?? "Failed to load scan");
+        return null;
+      }
+      setLoadError(null);
+      setScan(data.scan as ScanRow);
+      setReportId(data.report_id ?? null);
+      return data.scan as ScanRow;
+    } catch {
+      setLoadError("Unable to reach the server. Check your connection and retry.");
       return null;
     }
-    setScan(data.scan as ScanRow);
-    setReportId(data.report_id ?? null);
-    return data.scan as ScanRow;
   }, [id]);
 
   const drive = useCallback(
@@ -37,28 +43,31 @@ export default function ScanProgressPage({ params }: { params: Promise<{ id: str
       setRunning(true);
       setLoadError(null);
       try {
-        let current = fromRetry ? await load() : scan;
+        if (fromRetry && !(await load())) return;
         for (let i = 0; i < 6; i++) {
           if (abortRef.current) return;
           const res = await fetch(`/api/scans/${id}`, { method: "POST" });
           const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            setLoadError(data.error ?? "Scan run request failed");
+          if (!res.ok || !data.scan) {
             await load();
+            setLoadError(data.error ?? "Scan run request failed");
             return;
           }
           setScan(data.scan as ScanRow);
-          current = data.scan as ScanRow;
+          const current = data.scan as ScanRow;
           if (data.done || current.status === "completed" || current.status === "failed") {
             await load();
             return;
           }
         }
+        setLoadError("Scan is not finished. Refresh its status before resuming.");
+      } catch {
+        setLoadError("Connection interrupted. Refresh the scan status before resuming.");
       } finally {
         setRunning(false);
       }
     },
-    [id, load, scan]
+    [id, load]
   );
 
   useEffect(() => {
@@ -102,6 +111,12 @@ export default function ScanProgressPage({ params }: { params: Promise<{ id: str
         </div>
         {completed ? <Badge tone="green">Completed</Badge> : failed ? <Badge tone="red">Failed</Badge> : <Badge tone="violet">Running</Badge>}
       </div>
+
+      {loadError ? (
+        <Card className="mt-4">
+          <ErrorState message={loadError} onRetry={() => void load()} />
+        </Card>
+      ) : null}
 
       <Card className="mt-6">
         <ol className="flex flex-col gap-4">
