@@ -17,10 +17,11 @@ const STAGE_LABELS: Record<string, string> = {
 };
 
 async function setStage(admin: SupabaseClient, scanId: string, stage: ScanStage, detail?: string) {
-  await admin
+  const { error } = await admin
     .from("scans")
     .update({ stage, stage_detail: detail ?? STAGE_LABELS[stage] ?? null, updated_at: new Date().toISOString() })
     .eq("id", scanId);
+  if (error) throw new Error("Unable to persist scan stage");
 }
 
 async function failScan(admin: SupabaseClient, scanId: string, stage: ScanStage, err: unknown) {
@@ -138,11 +139,15 @@ async function stageCollect(admin: SupabaseClient, scan: ScanRow) {
     logSearch("aux_osint", scan.subject_name, 0, "failed", err instanceof Error ? err.message : String(err));
   }
 
-  if (rows.length > 0) await admin.from("source_evidence").insert(rows);
+  if (rows.length > 0) {
+    const { error } = await admin.from("source_evidence").insert(rows);
+    if (error) throw new Error("Unable to save source evidence");
+  }
   if (log.length > 0) {
-    await admin.from("search_log").insert(
+    const { error } = await admin.from("search_log").insert(
       log.map((l) => ({ ...l, scan_id: scan.id, user_id: scan.user_id }))
     );
+    if (error) throw new Error("Unable to save source retrieval log");
   }
   const webCount = rows.filter((r) => r.source_type === "web").length;
   const auxCount = rows.length - webCount;
@@ -298,12 +303,14 @@ async function stageReport(admin: SupabaseClient, scan: ScanRow) {
   };
 
   if (existingReport) {
-    await admin.from("reports").update(reportRow).eq("id", existingReport.id);
+    const { error } = await admin.from("reports").update(reportRow).eq("id", existingReport.id);
+    if (error) throw new Error("Unable to update report");
   } else {
-    await admin.from("reports").insert(reportRow);
+    const { error } = await admin.from("reports").insert(reportRow);
+    if (error) throw new Error("Unable to save report");
   }
 
-  await admin
+  const { error: completionError } = await admin
     .from("scans")
     .update({
       status: "completed",
@@ -314,6 +321,7 @@ async function stageReport(admin: SupabaseClient, scan: ScanRow) {
       updated_at: new Date().toISOString(),
     })
     .eq("id", scan.id);
+  if (completionError) throw new Error("Unable to mark scan completed");
 }
 
 export interface RunResult {
