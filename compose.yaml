@@ -26,7 +26,7 @@ services:
     mem_limit: 192m
     cpus: 0.75
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -65,6 +65,37 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     cpus: 0.50
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - net_shadowid
+
+
+  # Optional public ingress. Create a remotely-managed tunnel in Cloudflare
+  # and store its token only in .env.staging. This service waits for DB/storage
+  # readiness and routes to the web container over the private Docker network.
+  shadowid-cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["cloudflare"]
+    container_name: shadowid-cloudflared
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env.staging}
+    depends_on:
+      shadowid-web:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=16M
+    init: true
+    restart: unless-stopped
     security_opt:
       - no-new-privileges:true
     cap_drop:
