@@ -332,6 +332,61 @@ describe("Cloudflare Free D1 repository, encrypted D1 blobs, rate limiter & stag
       const finalScan = await store.getScan(user.id, scan.id);
       expect(finalScan?.scan.status).toBe("completed");
       expect(finalScan?.reportId).toBeTruthy();
+    // Stage fallback test: when no AI keys exist and provider throws "not configured", scan completes conservatively
+    const savedAiEnv = {
+      GOOGLE_AI_API_KEY: process.env.GOOGLE_AI_API_KEY,
+      DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      GROQ_API_KEY: process.env.GROQ_API_KEY,
+    };
+    delete process.env.GOOGLE_AI_API_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.GROQ_API_KEY;
+    try {
+      const googleAiMod = await import("@/lib/providers/google-ai");
+      vi.spyOn(googleAiMod, "generateJson").mockRejectedValue(
+        new Error("Google AI API key is not configured on the server")
+      );
+      const { scan: fallbackScan, job: fallbackJob } = await store.createScanWithConsentAndJob({
+        user_id: user.id,
+        subject_name: "Fallback Offline Subject",
+        handles: [],
+        profile_links: [],
+        context: null,
+        authority_basis: "self_identity",
+        consent_statement: "Authorized self scan",
+      });
+      const fallbackMsgs: ScanStageMessage[] = [];
+      const fallbackQueue: Queue<ScanStageMessage> = {
+        async send(msg) {
+          fallbackMsgs.push(msg);
+        },
+      };
+      const f1 = await runSingleQueueStage(
+        store,
+        { type: "run_stage", scanId: fallbackScan.id, userId: user.id, jobId: fallbackJob.id, stage: "collecting" },
+        fallbackQueue,
+        "test-q-fb-1"
+      );
+      expect(f1.outcome).toBe("enqueued_next");
+      const f2 = await runSingleQueueStage(store, fallbackMsgs.at(-1)!, fallbackQueue, "test-q-fb-2");
+      expect(f2.outcome).toBe("enqueued_next");
+      const f3 = await runSingleQueueStage(store, fallbackMsgs.at(-1)!, fallbackQueue, "test-q-fb-3");
+      expect(f3.outcome).toBe("enqueued_next");
+      const f4 = await runSingleQueueStage(store, fallbackMsgs.at(-1)!, fallbackQueue, "test-q-fb-4");
+      expect(f4.outcome).toBe("completed");
+      const completedFallback = await store.getScan(user.id, fallbackScan.id);
+      expect(completedFallback?.scan.status).toBe("completed");
+      const fbEvidence = await store.getEvidenceForScan(user.id, fallbackScan.id);
+      expect(fbEvidence.length).toBeGreaterThan(0);
+      expect(fbEvidence.every((ev) => ev.match_status === "possible")).toBe(true);
+    } finally {
+      for (const [k, v] of Object.entries(savedAiEnv)) {
+        if (v !== undefined) process.env[k] = v;
+        else delete process.env[k];
+      }
+    }
     } finally {
       if (origTavily) process.env.TAVILY_API_KEY = origTavily;
     }

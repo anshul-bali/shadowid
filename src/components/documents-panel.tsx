@@ -115,7 +115,7 @@ export function DocumentsPanel({
             }}
           />
           <p className="text-xs text-muted">
-            PNG, JPEG, WebP, or PDF · max 10 MB · validated by magic-byte signature
+            PNG, JPEG, WebP, or PDF · max 1.25 MB on D1 storage (up to 10 MB with R2) · validated by magic-byte signature
           </p>
         </div>
 

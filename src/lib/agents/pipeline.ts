@@ -1,4 +1,4 @@
-import type { ScanStageMessage } from "@/lib/cf-env";
+import { getEnvVar, type ScanStageMessage } from "@/lib/cf-env";
 import type { D1DataStore } from "@/lib/db/d1";
 import type { DataStore, NewEvidenceInput, NewSearchLogInput } from "@/lib/db/interface";
 import { collectAuxOsint, fetchProfileHit, runWithConcurrency } from "@/lib/providers/osint";
@@ -180,6 +180,15 @@ async function stageCollect(db: DataStore, scan: ScanRow, job: ScanJobRow, lease
   });
 }
 
+function hasAnyConfiguredAiProvider(): boolean {
+  return Boolean(
+    getEnvVar("GOOGLE_AI_API_KEY") ||
+      getEnvVar("DEEPSEEK_API_KEY") ||
+      getEnvVar("OPENAI_API_KEY") ||
+      getEnvVar("GROQ_API_KEY")
+  );
+}
+
 async function stageResearch(db: DataStore, scan: ScanRow, job: ScanJobRow, leaseToken: string) {
   const ok = await db.updateScanStageFenced(scan.id, scan.user_id, job.id, leaseToken, {
     stage: "researching",
@@ -188,7 +197,24 @@ async function stageResearch(db: DataStore, scan: ScanRow, job: ScanJobRow, leas
   if (!ok) throw new FencedAbortError();
 
   const evidence = await db.getEvidenceForScan(scan.user_id, scan.id);
-  const findings = await runResearchAgent(scan, evidence);
+  let findings: Awaited<ReturnType<typeof runResearchAgent>> = [];
+  let fallbackUsed = false;
+
+  try {
+    findings = await runResearchAgent(scan, evidence);
+  } catch (err) {
+    if (hasAnyConfiguredAiProvider()) throw err;
+    fallbackUsed = true;
+    findings = evidence.slice(0, 10).map((ev) => ({
+      finding_type: "identity_signal" as const,
+      title: `Public ${ev.source_type} reference: ${ev.title.slice(0, 120)}`,
+      description: `Collected from ${ev.url} while AI narrative synthesis is unconfigured; flagged for human review.`,
+      severity: "low" as const,
+      confidence: Math.max(0.25, Math.min(0.65, ev.relevance ?? 0.45)),
+      needs_review: true,
+      evidence_ids: [ev.id],
+    }));
+  }
 
   const saved = await db.saveFindingsFenced(
     scan.id,
@@ -204,14 +230,16 @@ async function stageResearch(db: DataStore, scan: ScanRow, job: ScanJobRow, leas
       confidence: f.confidence,
       needs_review: f.needs_review,
       evidence_ids: f.evidence_ids,
-      data: {},
+      data: fallbackUsed ? { deterministic_fallback: true } : {},
     }))
   );
   if (!saved) throw new FencedAbortError();
 
   await db.updateScanStageFenced(scan.id, scan.user_id, job.id, leaseToken, {
     stage: "matching",
-    stage_detail: `${findings.length} research finding(s) recorded`,
+    stage_detail: fallbackUsed
+      ? `${findings.length} deterministic OSINT signal(s) recorded (AI keys unconfigured)`
+      : `${findings.length} research finding(s) recorded`,
   });
 }
 
@@ -223,7 +251,25 @@ async function stageMatch(db: DataStore, scan: ScanRow, job: ScanJobRow, leaseTo
   if (!ok) throw new FencedAbortError();
 
   const evidence = await db.getEvidenceForScan(scan.user_id, scan.id);
-  const { classifications, findings } = await runMatchAnalysis(scan, evidence);
+  let classifications: Awaited<ReturnType<typeof runMatchAnalysis>>["classifications"] = [];
+  let findings: Awaited<ReturnType<typeof runMatchAnalysis>>["findings"] = [];
+
+  try {
+    const out = await runMatchAnalysis(scan, evidence);
+    classifications = out.classifications;
+    findings = out.findings;
+  } catch (err) {
+    if (hasAnyConfiguredAiProvider()) throw err;
+    classifications = evidence.map((ev) => ({
+      evidence_id: ev.id,
+      status: "possible" as const,
+      matching_quotes: [],
+      conflicting_quotes: [],
+      reasoning: "Conservative deterministic classification (external AI provider not configured; confirm or reject manually).",
+      similarity: Math.max(0.2, Math.min(0.6, ev.relevance ?? 0.4)),
+    }));
+    findings = [];
+  }
 
   const applied = await db.applyMatchClassificationsFenced(
     scan.id,

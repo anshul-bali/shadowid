@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth/session";
+import { getScanQueue } from "@/lib/cf-env";
 import { getObjectStorage } from "@/lib/storage";
 import { Badge, Card } from "@/components/ui";
 
@@ -23,7 +24,7 @@ export default async function StatusPage() {
         Measured backend health and actual retrieval metrics from your recorded scan logs. No synthetic or invented uptime figures are shown.
       </p>
 
-      <div className="mt-6 grid gap-4 sm:grid-cols-2">
+      <div className="mt-6 grid gap-4 sm:grid-cols-3">
         <Card>
           <div className="flex items-center justify-between">
             <h2 className="font-semibold">Database readiness</h2>
@@ -39,6 +40,19 @@ export default async function StatusPage() {
             <Badge tone={storagePing.ok ? "green" : "red"}>{storagePing.ok ? "Ready" : "Unavailable"}</Badge>
           </div>
           <p className="mt-2 text-xs text-muted">Backend: {storagePing.backend}</p>
+        </Card>
+        <Card>
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold">Background Queue</h2>
+            <Badge tone={getScanQueue() ? "green" : "yellow"}>
+              {getScanQueue() ? "Bound" : "Unbound"}
+            </Badge>
+          </div>
+          <p className="mt-2 text-xs text-muted">
+            {getScanQueue()
+              ? "Cloudflare Queue stage-chunked execution (SCAN_QUEUE)"
+              : "Direct worker queue unavailable in this runtime"}
+          </p>
         </Card>
       </div>
 
