@@ -21,4 +21,4 @@
   - Added `SECURITY.md`, `THREAT_MODEL.md`, `AUDIT.md`, `ARCHITECTURE.md`, `DEPLOYMENT.md`, `ROLLBACK.md`, `PERFORMANCE_REPORT.md`, and `TASKS.md`.
 - **Operations (`Dockerfile`, `compose.yaml`, `cloudflare/`):**
   - Multi-stage Next.js standalone (`shadowid-web`) + worker (`shadowid-worker`) containers running non-root (`10001:10001`), `read_only: true`, memory-capped (`192M` + `128M`), bound strictly to `127.0.0.1:3100`.
-  - Cloudflare Tunnel ingress template and Cache Bypass / WAF rules.
+  - Cloudflare Tunnel ingress template and Cache Bypass / WAF rules.\n  - Optional remotely-managed `cloudflared` Compose profile, secret-only tunnel token, readiness-gated connector startup, and `scripts/deploy-cloudflare.sh` staging deployment helper.
